@@ -1,10 +1,12 @@
 use crate::aabb::{Aabb, Bounded, IntersectsAabb};
 use crate::bounding_hierarchy::{BHShape, BHValue};
 use crate::point_query::PointDistance;
+use crate::query::{Coverage, NodeState, UnorderedCollect, UnorderedQuery};
 use crate::utils::{joint_aabb_of_shapes, Bucket};
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::mem::MaybeUninit;
+use std::ops::ControlFlow;
 
 const NUM_BUCKETS: usize = 6;
 
@@ -378,6 +380,83 @@ impl<T: BHValue, const D: usize> BvhNode<T, D> {
                 }
             }
         }
+    }
+
+    /// Traverses the [`Bvh`] recursively and pushes all matching shapes into the `collection`.
+    /// Returns [`ControlFlow::Break`] when the `collection` is full.
+    pub(crate) fn unordered_collect_recursive<'shape, Query, Shape>(
+        nodes: &[BvhNode<T, D>],
+        query: &Query,
+        shapes: &'shape [Shape],
+        collection: &mut impl UnorderedCollect<&'shape Shape, Query::Byproduct>,
+        node_index: usize,
+        state: Query::State,
+    ) -> ControlFlow<(), ()>
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        debug_assert_ne!(state.coverage(), Coverage::Excluded);
+        match nodes[node_index] {
+            BvhNode::Node {
+                ref child_l_aabb,
+                child_l_index,
+                ref child_r_aabb,
+                child_r_index,
+                ..
+            } => {
+                if state.coverage() == Coverage::Included {
+                    BvhNode::unordered_collect_recursive(
+                        nodes,
+                        query,
+                        shapes,
+                        collection,
+                        child_l_index,
+                        state.clone(),
+                    )?;
+                    BvhNode::unordered_collect_recursive(
+                        nodes,
+                        query,
+                        shapes,
+                        collection,
+                        child_r_index,
+                        state,
+                    )?;
+                } else {
+                    let child_l_state = query.aabb_match(state.clone(), child_l_aabb);
+                    if child_l_state.coverage() != Coverage::Excluded {
+                        BvhNode::unordered_collect_recursive(
+                            nodes,
+                            query,
+                            shapes,
+                            collection,
+                            child_l_index,
+                            child_l_state,
+                        )?;
+                    }
+                    let child_r_state = query.aabb_match(state, child_r_aabb);
+                    if child_r_state.coverage() != Coverage::Excluded {
+                        BvhNode::unordered_collect_recursive(
+                            nodes,
+                            query,
+                            shapes,
+                            collection,
+                            child_r_index,
+                            child_r_state,
+                        )?;
+                    }
+                }
+            }
+            BvhNode::Leaf { shape_index, .. } => {
+                let shape = &shapes[shape_index];
+                if let Some(byproduct) = query.shape_match(state, shape) {
+                    if collection.ingress(shape, byproduct) {
+                        return ControlFlow::Break(());
+                    }
+                }
+            }
+        }
+        ControlFlow::Continue(())
     }
 }
 

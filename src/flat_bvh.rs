@@ -3,6 +3,7 @@ use crate::aabb::{Aabb, Bounded, IntersectsAabb};
 use crate::bounding_hierarchy::{BHShape, BHValue, BoundingHierarchy};
 use crate::bvh::{Bvh, BvhNode};
 use crate::point_query::PointDistance;
+use crate::query::{Coverage, NodeState, UnorderedCollect, UnorderedQuery};
 
 use nalgebra::Point;
 use num::Float;
@@ -557,6 +558,65 @@ impl<T: BHValue + std::fmt::Display, const D: usize> BoundingHierarchy<T, D> for
 
         // Return the best shape and its distance. We had a distance squared previously.
         best_element.map(|best| (best.0, best.1.sqrt()))
+    }
+
+    /// Traverses the [`FlatBvh`] iteratively.
+    /// Returns a subset of `shapes`, in which [`UnorderedQuery::shape_match`] returns `Some`.
+    fn unordered_collect<'shape, Query, Shape, Collection>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Collection
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+        Collection: UnorderedCollect<&'shape Shape, Query::Byproduct>,
+    {
+        let mut collection = Collection::new();
+        let mut index = 0;
+        let mut state = Query::State::new_pending();
+        macro_rules! aabb_match {
+            ($aabb:expr) => {
+                // Only re-test when necessary.
+                state.coverage() == Coverage::Included || {
+                    state = query.aabb_match(state, $aabb);
+                    state.coverage() != Coverage::Excluded
+                }
+            };
+        }
+
+        // The traversal loop should terminate when `max_length` is set as the next node index.
+        let max_length = self.len();
+
+        // Iterate while the node index is valid.
+        while index < max_length {
+            let node = &self[index];
+
+            if node.is_leaf() {
+                let shape = &shapes[node.shape_index as usize];
+                if aabb_match!(&shape.aabb()) {
+                    if let Some(byproduct) = query.shape_match(state, shape) {
+                        if collection.ingress(shape, byproduct) {
+                            break;
+                        }
+                    }
+                }
+                // Exit the current node.
+                state = Query::State::new_pending();
+                index = node.exit_index as usize;
+            } else if aabb_match!(&node.aabb) {
+                // If entry_index is not MAX_UINT32 and the Aabb test passes, then
+                // proceed to the node in entry_index (which goes down the bvh branch).
+                index = node.entry_index as usize;
+            } else {
+                // If entry_index is not MAX_UINT32 and the Aabb test fails, then
+                // proceed to the node in exit_index (which defines the next untested partition).
+                state = Query::State::new_pending();
+                index = node.exit_index as usize;
+            }
+        }
+
+        collection
     }
 
     /// Prints a textual representation of a [`FlatBvh`].

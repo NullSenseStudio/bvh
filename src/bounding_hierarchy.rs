@@ -11,6 +11,7 @@ use crate::aabb::{Bounded, IntersectsAabb};
 use crate::bvh::rayon_executor;
 use crate::bvh::BvhNodeBuildArgs;
 use crate::point_query::PointDistance;
+use crate::query::{UnorderedCollect, UnorderedItem, UnorderedQuery};
 
 /// Encapsulates the required traits for the value type used in the Bvh.
 pub trait BHValue:
@@ -326,6 +327,57 @@ pub trait BoundingHierarchy<T: BHValue, const D: usize> {
         shapes: &'a [Shape],
     ) -> Option<(&'a Shape, T)>;
 
+    /// Traverses the [`BoundingHierarchy`].
+    /// Returns a subset of `shapes`, in which [`UnorderedQuery::shape_match`] returns [`Some`].
+    fn unordered_collect<'shape, Query, Shape, Collection>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Collection
+    where
+        Shape: Bounded<T, D>,
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+        Collection: UnorderedCollect<&'shape Shape, Query::Byproduct>;
+
+    /// Traverses the [`BoundingHierarchy`].
+    /// Returns the first of `shapes`, in which [`UnorderedQuery::shape_match`] returns [`Some`].
+    fn unordered_first<'shape, Query, Shape: Bounded<T, D>>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Option<UnorderedItem<&'shape Shape, Query::Byproduct>>
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+    {
+        self.unordered_collect(query, shapes)
+    }
+
+    /// Traverses the [`BoundingHierarchy`].
+    /// Returns a subset of `shapes`, in which [`UnorderedQuery::shape_match`] returns [`Some`].
+    fn unordered_vec<'shape, Query, Shape: Bounded<T, D>>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Vec<UnorderedItem<&'shape Shape, Query::Byproduct>>
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+    {
+        self.unordered_collect(query, shapes)
+    }
+
+    /// Traverses the [`BoundingHierarchy`].
+    /// Returns up to `N` of `shapes`, in which [`UnorderedQuery::shape_match`] returns [`Some`].
+    fn unordered_inline<'shape, Query, Shape: Bounded<T, D>, const N: usize>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> heapless::Vec<UnorderedItem<&'shape Shape, Query::Byproduct>, N>
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+    {
+        self.unordered_collect(query, shapes)
+    }
+
     /// Prints the [`BoundingHierarchy`] in a tree-like visualization.
     ///
     /// [`BoundingHierarchy`]: trait.BoundingHierarchy.html
@@ -352,6 +404,19 @@ impl<T: BHValue, const D: usize, H: BoundingHierarchy<T, D>> BoundingHierarchy<T
         shapes: &'a [Shape],
     ) -> Option<(&'a Shape, T)> {
         H::nearest_to(self, query, shapes)
+    }
+
+    fn unordered_collect<'shape, Query, Shape, Collection>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Collection
+    where
+        Collection: UnorderedCollect<&'shape Shape, Query::Byproduct>,
+        Shape: Bounded<T, D>,
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+    {
+        H::unordered_collect(self, query, shapes)
     }
 
     fn build_with_executor<

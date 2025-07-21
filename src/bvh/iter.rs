@@ -1,6 +1,7 @@
 use crate::aabb::{Bounded, IntersectsAabb};
 use crate::bounding_hierarchy::BHValue;
 use crate::bvh::{Bvh, BvhNode};
+use crate::query::{Coverage, NodeState, UnorderedItem, UnorderedQuery};
 
 /// Iterator to traverse a [`Bvh`] without memory allocations
 pub struct BvhTraverseIterator<
@@ -184,6 +185,115 @@ pub(crate) fn iter_initially_has_node<
         }
         Some(_) => true,
         None => false,
+    }
+}
+
+/// Iterator to traverse a [`Bvh`] without memory allocations.
+/// This deviates from [`BvhTraverseIterator`] by using a more flexible [`UnorderedQuery`] trait.
+pub struct BvhUnorderedIterator<'bvh, 'query, 'shape, T, const D: usize, Query, Shape>
+where
+    T: BHValue,
+    Query: UnorderedQuery<'shape, T, D, Shape>,
+    Shape: Bounded<T, D>,
+{
+    bvh: &'bvh Bvh<T, D>,
+    query: &'query Query,
+    shapes: &'shape [Shape],
+    stack: heapless::Vec<(usize, Query::State), 32>,
+}
+
+impl<'bvh, 'query, 'shape, T, const D: usize, Query, Shape>
+    BvhUnorderedIterator<'bvh, 'query, 'shape, T, D, Query, Shape>
+where
+    T: BHValue,
+    Query: UnorderedQuery<'shape, T, D, Shape>,
+    Shape: Bounded<T, D>,
+{
+    /// Creates a new [`BvhUnorderedIterator`].
+    pub fn new(bvh: &'bvh Bvh<T, D>, query: &'query Query, shapes: &'shape [Shape]) -> Self {
+        let mut stack = heapless::Vec::new();
+        match bvh.nodes.first() {
+            None => (), // Empty BVH = empty stack
+            Some(BvhNode::Leaf { shape_index, .. }) => {
+                // The BVH contains only one shape.
+                // We must determine state from its AABB before testing the shape.
+                let state =
+                    query.aabb_match(Query::State::new_pending(), &shapes[*shape_index].aabb());
+                if state.coverage() != Coverage::Excluded {
+                    let _ = stack.push((*shape_index, state));
+                }
+            }
+            Some(_) => {
+                let _ = stack.push((0, Query::State::new_pending()));
+            }
+        }
+
+        BvhUnorderedIterator {
+            bvh,
+            query,
+            shapes,
+            stack,
+        }
+    }
+
+    /// Pushes a node on the end of the stack.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the stack overflows.
+    fn push_stack(&mut self, node_index: usize, state: Query::State) {
+        // TODO: Prevent overflow https://github.com/svenstaro/bvh/issues/136
+        self.stack
+            .push((node_index, state))
+            .map_err(|_| ())
+            .expect("BvhUnorderedIterator stack overflow");
+    }
+}
+
+impl<'bvh, 'query, 'shape, T, const D: usize, Query, Shape> Iterator
+    for BvhUnorderedIterator<'bvh, 'query, 'shape, T, D, Query, Shape>
+where
+    T: BHValue,
+    Query: UnorderedQuery<'shape, T, D, Shape>,
+    Shape: Bounded<T, D>,
+{
+    type Item = UnorderedItem<&'shape Shape, Query::Byproduct>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some((node_index, state)) = self.stack.pop() {
+            match self.bvh.nodes[node_index] {
+                BvhNode::Node {
+                    child_l_index,
+                    ref child_l_aabb,
+                    child_r_index,
+                    ref child_r_aabb,
+                    ..
+                } => {
+                    // Right child nodes are pushed first so they are traversed last.
+                    // This matches unordered_collect_recursive's traversal order with the same query.
+                    if state.coverage() == Coverage::Included {
+                        self.push_stack(child_r_index, state.clone());
+                        self.push_stack(child_l_index, state);
+                    } else {
+                        let child_r_state = self.query.aabb_match(state.clone(), child_r_aabb);
+                        if child_r_state.coverage() != Coverage::Excluded {
+                            self.push_stack(child_r_index, child_r_state);
+                        }
+                        let child_l_state = self.query.aabb_match(state, child_l_aabb);
+                        if child_l_state.coverage() != Coverage::Excluded {
+                            self.push_stack(child_l_index, child_l_state);
+                        }
+                    }
+                }
+                BvhNode::Leaf { shape_index, .. } => {
+                    let shape = &self.shapes[shape_index];
+                    if let Some(byproduct) = self.query.shape_match(state, shape) {
+                        return Some(UnorderedItem { shape, byproduct });
+                    }
+                }
+            }
+        }
+        None
     }
 }
 

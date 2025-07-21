@@ -5,8 +5,9 @@
 //!
 use crate::aabb::{Aabb, Bounded, IntersectsAabb};
 use crate::bounding_hierarchy::{BHShape, BHValue, BoundingHierarchy};
-use crate::bvh::iter::BvhTraverseIterator;
+use crate::bvh::iter::{BvhTraverseIterator, BvhUnorderedIterator};
 use crate::point_query::PointDistance;
+use crate::query::{Coverage, NodeState, UnorderedCollect, UnorderedItem, UnorderedQuery};
 use crate::ray::Ray;
 use crate::utils::joint_aabb_of_shapes;
 
@@ -234,6 +235,104 @@ impl<T: BHValue, const D: usize> Bvh<T, D> {
 
         // Return the best shape and its distance. We had a distance squared previously.
         best_candidate.map(|best| (best.0, best.1.sqrt()))
+    }
+
+    /// Traverses the [`Bvh`].
+    /// Returns a subset of `shapes`, in which [`UnorderedQuery::shape_match`] returns [`Some`].
+    pub fn unordered_collect<'shape, Query, Shape, Collection>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Collection
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+        Collection: UnorderedCollect<&'shape Shape, Query::Byproduct>,
+    {
+        let mut collection = Collection::new();
+        match self.nodes.first() {
+            None => (), // Empty BVH
+            Some(BvhNode::Leaf { shape_index, .. }) => {
+                // The BVH contains only one shape.
+                // We must determine state from its AABB before testing the shape.
+                let shape = &shapes[*shape_index];
+                let aabb = shape.aabb();
+                let state = query.aabb_match(Query::State::new_pending(), &aabb);
+                if state.coverage() == Coverage::Excluded {
+                    return collection;
+                } else if let Some(byproduct) = query.shape_match(state, shape) {
+                    collection.ingress(shape, byproduct);
+                }
+            }
+            Some(_) => {
+                // The returned ControlFlow is unnecessary to handle here.
+                let _ = BvhNode::unordered_collect_recursive(
+                    &self.nodes,
+                    query,
+                    shapes,
+                    &mut collection,
+                    0,
+                    Query::State::new_pending(),
+                );
+            }
+        }
+        collection
+    }
+
+    /// Traverses the [`Bvh`].
+    /// Returns the first of `shapes`, in which [`UnorderedQuery::shape_match`] returns [`Some`].
+    pub fn unordered_first<'shape, Query, Shape>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Option<UnorderedItem<&'shape Shape, Query::Byproduct>>
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        self.unordered_collect(query, shapes)
+    }
+
+    /// Traverses the [`Bvh`].
+    /// Returns a subset of `shapes`, in which [`UnorderedQuery::shape_match`] returns [`Some`].
+    pub fn unordered_vec<'shape, Query, Shape>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Vec<UnorderedItem<&'shape Shape, Query::Byproduct>>
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        self.unordered_collect(query, shapes)
+    }
+
+    /// Traverses the [`Bvh`].
+    /// Returns up to `N` of `shapes`, in which [`UnorderedQuery::shape_match`] returns [`Some`].
+    pub fn unordered_inline<'shape, Query, Shape, const N: usize>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> heapless::Vec<UnorderedItem<&'shape Shape, Query::Byproduct>, N>
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        self.unordered_collect(query, shapes)
+    }
+
+    /// Creates a [`BvhUnorderedIterator`] to traverse the [`Bvh`].
+    /// Returns a subset of `shapes`, in which [`UnorderedQuery::shape_match`] returns [`Some`].
+    pub fn unordered_iter<'bvh, 'query, 'shape, Query, Shape>(
+        &'bvh self,
+        query: &'query Query,
+        shapes: &'shape [Shape],
+    ) -> BvhUnorderedIterator<'bvh, 'query, 'shape, T, D, Query, Shape>
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        BvhUnorderedIterator::new(self, query, shapes)
     }
 
     /// Prints the [`Bvh`] in a tree-like visualization.
@@ -500,6 +599,19 @@ impl<T: BHValue + std::fmt::Display, const D: usize> BoundingHierarchy<T, D> for
         shapes: &'a [Shape],
     ) -> Option<(&'a Shape, T)> {
         self.nearest_to(query, shapes)
+    }
+
+    fn unordered_collect<'shape, Query, Shape, Collection>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Collection
+    where
+        Query: UnorderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+        Collection: UnorderedCollect<&'shape Shape, Query::Byproduct>,
+    {
+        self.unordered_collect(query, shapes)
     }
 
     fn pretty_print(&self) {

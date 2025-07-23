@@ -4,6 +4,7 @@ use crate::aabb::{Aabb, Bounded, IntersectsAabb};
 use crate::ball::Sphere;
 use crate::bounding_hierarchy::{BHShape, BoundingHierarchy};
 use crate::point_query::PointDistance;
+use crate::query::{Coverage, UnorderedQuery};
 
 use num::{FromPrimitive, Integer};
 use obj::raw::object::Polygon;
@@ -102,6 +103,27 @@ impl PointDistance<f32, 3> for UnitBox {
     }
 }
 
+impl<Query> UnorderedQuery<'_, f32, 3, UnitBox> for Query
+where
+    Query: IntersectsAabb<f32, 3>,
+{
+    type Byproduct = ();
+    type State = Coverage;
+
+    fn aabb_match(&self, _state: Self::State, aabb: &Aabb<f32, 3>) -> Self::State {
+        if self.intersects_aabb(aabb) {
+            Coverage::Pending
+        } else {
+            Coverage::Excluded
+        }
+    }
+
+    fn shape_match(&self, _state: Self::State, _shape: &'_ UnitBox) -> Option<Self::Byproduct> {
+        // A UnitBox is its own AABB, and a positive AABB test is always performed prior.
+        Some(())
+    }
+}
+
 /// Generate 21 [`UnitBox`]'s along the X axis centered on whole numbers (-10,9,..,10).
 /// The index is set to the rounded x-coordinate of the box center.
 pub fn generate_aligned_boxes() -> Vec<UnitBox> {
@@ -151,6 +173,17 @@ fn traverse_and_verify<BH: BoundingHierarchy<f32, 3>>(
             expected_shapes.contains(&shape.id),
             "unexpected shape {}",
             shape.id
+        );
+    }
+
+    let hit_shapes = bh.unordered_vec(query, all_shapes);
+
+    assert_eq!(expected_shapes.len(), hit_shapes.len());
+    for item in hit_shapes {
+        assert!(
+            expected_shapes.contains(&item.shape.id),
+            "unexpected shape {}",
+            item.shape.id
         );
     }
 }
@@ -481,6 +514,28 @@ impl<I: FromPrimitive + Integer> FromRawVertex<I> for Triangle {
             }
         }
         Ok((triangles, Vec::new()))
+    }
+}
+
+impl UnorderedQuery<'_, f32, 3, Triangle> for TRay3 {
+    type Byproduct = nalgebra::Point2<f32>;
+    type State = Coverage;
+
+    fn aabb_match(&self, _state: Self::State, aabb: &Aabb<f32, 3>) -> Self::State {
+        if self.intersects_aabb(aabb) {
+            Coverage::Pending
+        } else {
+            Coverage::Excluded
+        }
+    }
+
+    fn shape_match(&self, _state: Self::State, shape: &'_ Triangle) -> Option<Self::Byproduct> {
+        let intersection = self.intersects_triangle(&shape.a, &shape.b, &shape.c);
+        if intersection.distance != f32::INFINITY {
+            Some(nalgebra::Point2::new(intersection.u, intersection.v))
+        } else {
+            None
+        }
     }
 }
 

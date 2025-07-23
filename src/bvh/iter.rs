@@ -220,7 +220,7 @@ where
                 let state =
                     query.aabb_match(Query::State::new_pending(), &shapes[*shape_index].aabb());
                 if state.coverage() != Coverage::Excluded {
-                    let _ = stack.push((*shape_index, state));
+                    let _ = stack.push((0, state));
                 }
             }
             Some(_) => {
@@ -261,6 +261,7 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some((node_index, state)) = self.stack.pop() {
+            debug_assert_ne!(state.coverage(), Coverage::Excluded);
             match self.bvh.nodes[node_index] {
                 BvhNode::Node {
                     child_l_index,
@@ -356,6 +357,47 @@ mod tests {
         assert_eq!(expected_shapes.len(), count);
     }
 
+    fn traverse_and_verify_unordered(
+        ray_origin: TPoint3,
+        ray_direction: TVector3,
+        all_shapes: &[UnitBox],
+        bvh: &TBvh3,
+        expected_shapes: &HashSet<i32>,
+    ) {
+        let ray = Ray::new(ray_origin, ray_direction);
+        let hit_vec = bvh.unordered_vec(&ray, all_shapes);
+        let hit_iter = bvh.unordered_iter(&ray, all_shapes);
+
+        // unordered_vec and unordered_iter matches all_shapes
+        // both are ordered the same as each other, but not the same as all_shapes
+        assert_eq!(expected_shapes.len(), hit_vec.len());
+        let mut count = 0;
+        for (zip_item, vec_item) in hit_iter.zip(hit_vec.iter()) {
+            assert!(expected_shapes.contains(&zip_item.shape.id));
+            assert_eq!(zip_item.shape.id, vec_item.shape.id);
+            count += 1;
+        }
+        assert_eq!(expected_shapes.len(), count);
+
+        // unordered_first matches the same as hit_vec.first()
+        let hit_first = bvh.unordered_first(&ray, all_shapes);
+        assert_eq!(hit_first.is_some(), hit_vec.first().is_some());
+        if hit_first.is_some() {
+            assert_eq!(
+                hit_first.unwrap().shape.id,
+                hit_vec.first().unwrap().shape.id
+            );
+        }
+
+        // unordered_inline::<_, _, N> matches the same as hit_vec[..N]
+        const N: usize = 3;
+        let hit_inline = bvh.unordered_inline::<_, _, N>(&ray, all_shapes);
+        assert_eq!(hit_inline.len(), hit_vec.len().min(N));
+        for (inline_item, vec_item) in hit_inline.iter().zip(hit_vec.iter()) {
+            assert_eq!(inline_item.shape.id, vec_item.shape.id);
+        }
+    }
+
     fn traverse_and_verify_base(
         ray_origin: TPoint3,
         ray_direction: TVector3,
@@ -365,6 +407,7 @@ mod tests {
     ) {
         traverse_and_verify_vec(ray_origin, ray_direction, all_shapes, bvh, expected_shapes);
         traverse_and_verify_iterator(ray_origin, ray_direction, all_shapes, bvh, expected_shapes);
+        traverse_and_verify_unordered(ray_origin, ray_direction, all_shapes, bvh, expected_shapes);
     }
 
     /// Perform some fixed intersection tests on an empty BH structure.

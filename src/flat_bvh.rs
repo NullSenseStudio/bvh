@@ -590,6 +590,7 @@ impl<T: BHValue + std::fmt::Display, const D: usize> BoundingHierarchy<T, D> for
 
         // Iterate while the node index is valid.
         while index < max_length {
+            debug_assert_ne!(state.coverage(), Coverage::Excluded);
             let node = &self[index];
 
             if node.is_leaf() {

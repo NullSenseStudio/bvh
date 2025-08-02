@@ -260,7 +260,8 @@ where
     type Item = UnorderedItem<&'shape Shape, Query::Byproduct>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while let Some((node_index, state)) = self.stack.pop() {
+        let (mut node_index, mut state) = self.stack.pop()?;
+        loop {
             debug_assert_ne!(state.coverage(), Coverage::Excluded);
             match self.bvh.nodes[node_index] {
                 BvhNode::Node {
@@ -270,11 +271,12 @@ where
                     ref child_r_aabb,
                     ..
                 } => {
-                    // Right child nodes are pushed first so they are traversed last.
+                    // Only right child nodes are pushed so they are traversed last.
                     // This matches unordered_collect_recursive's traversal order with the same query.
                     if state.coverage() == Coverage::Included {
                         self.push_stack(child_r_index, state.clone());
-                        self.push_stack(child_l_index, state);
+                        node_index = child_l_index;
+                        continue;
                     } else {
                         let child_r_state = self.query.aabb_match(state.clone(), child_r_aabb);
                         if child_r_state.coverage() != Coverage::Excluded {
@@ -282,7 +284,9 @@ where
                         }
                         let child_l_state = self.query.aabb_match(state, child_l_aabb);
                         if child_l_state.coverage() != Coverage::Excluded {
-                            self.push_stack(child_l_index, child_l_state);
+                            node_index = child_l_index;
+                            state = child_l_state;
+                            continue;
                         }
                     }
                 }
@@ -293,8 +297,8 @@ where
                     }
                 }
             }
+            (node_index, state) = self.stack.pop()?;
         }
-        None
     }
 }
 
@@ -474,7 +478,13 @@ mod tests {
 
 #[cfg(all(feature = "bench", test))]
 mod bench {
-    use crate::testbase::{create_ray, load_sponza_scene, TBvh3};
+    use crate::{
+        bench_triangle_bh_suite,
+        testbase::{
+            create_ray, load_sponza_scene, traverse_iterator_intersect, unordered_iter_intersect,
+            TBvh3,
+        },
+    };
 
     #[bench]
     /// Benchmark the traversal of a [`Bvh`] with the Sponza scene with [`Vec`] return.
@@ -492,7 +502,11 @@ mod bench {
 
                 // Traverse the resulting list of positive `Aabb` tests
                 for triangle in &hits {
-                    ray.intersects_triangle(&triangle.a, &triangle.b, &triangle.c);
+                    std::hint::black_box(ray.intersects_triangle(
+                        &triangle.a,
+                        &triangle.b,
+                        &triangle.c,
+                    ));
                 }
             }
         });
@@ -514,9 +528,25 @@ mod bench {
 
                 // Traverse the resulting list of positive `Aabb` tests
                 for triangle in hits {
-                    ray.intersects_triangle(&triangle.a, &triangle.b, &triangle.c);
+                    std::hint::black_box(ray.intersects_triangle(
+                        &triangle.a,
+                        &triangle.b,
+                        &triangle.c,
+                    ));
                 }
             }
         });
     }
+
+    bench_triangle_bh_suite!(
+        fn traverse_iterator_intersect..bvh,
+        TBvh3,
+        traverse_iterator_intersect
+    );
+
+    bench_triangle_bh_suite!(
+        fn unordered_iter_intersect..bvh,
+        TBvh3,
+        unordered_iter_intersect
+    );
 }

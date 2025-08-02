@@ -841,15 +841,18 @@ mod tests {
 mod bench {
     #[cfg(feature = "rayon")]
     use crate::bounding_hierarchy::BoundingHierarchy;
-    use crate::testbase::{
-        build_1200_triangles_bh, build_120k_triangles_bh, build_12k_triangles_bh,
-        intersect_1200_triangles_bh, intersect_120k_triangles_bh, intersect_12k_triangles_bh,
-        intersect_bh, load_sponza_scene, nearest_to_1200_triangles_bh,
-        nearest_to_120k_triangles_bh, nearest_to_12k_triangles_bh, nearest_to_bh, TBvh3,
-    };
     #[cfg(feature = "rayon")]
     use crate::testbase::{
         build_1200_triangles_bh_rayon, build_120k_triangles_bh_rayon, build_12k_triangles_bh_rayon,
+    };
+    use crate::{
+        bench_triangle_bh_suite,
+        testbase::{
+            build_1200_triangles_bh, build_120k_triangles_bh, build_12k_triangles_bh, intersect_bh,
+            load_sponza_scene, nearest_to_1200_triangles_bh, nearest_to_120k_triangles_bh,
+            nearest_to_12k_triangles_bh, nearest_to_bh, unordered_first_intersect_bh,
+            unordered_inline_intersect_bh, unordered_vec_intersect_bh, TBvh3,
+        },
     };
 
     #[bench]
@@ -909,31 +912,30 @@ mod bench {
             TBvh3::build_par(&mut triangles);
         });
     }
-    #[bench]
-    /// Benchmark intersecting 1,200 triangles using the recursive [`Bvh`].
-    fn bench_intersect_1200_triangles_bvh(b: &mut ::test::Bencher) {
-        intersect_1200_triangles_bh::<TBvh3>(b);
-    }
 
-    #[bench]
-    /// Benchmark intersecting 12,000 triangles using the recursive [`Bvh`].
-    fn bench_intersect_12k_triangles_bvh(b: &mut ::test::Bencher) {
-        intersect_12k_triangles_bh::<TBvh3>(b);
-    }
+    bench_triangle_bh_suite!(
+        fn intersect..bvh,
+        TBvh3,
+        intersect_bh
+    );
 
-    #[bench]
-    /// Benchmark intersecting 120,000 triangles using the recursive [`Bvh`].
-    fn bench_intersect_120k_triangles_bvh(b: &mut ::test::Bencher) {
-        intersect_120k_triangles_bh::<TBvh3>(b);
-    }
+    bench_triangle_bh_suite!(
+        fn unordered_vec_intersect..bvh,
+        TBvh3,
+        unordered_vec_intersect_bh
+    );
 
-    #[bench]
-    /// Benchmark the traversal of a [`Bvh`] with the Sponza scene.
-    fn bench_intersect_sponza_bvh(b: &mut ::test::Bencher) {
-        let (mut triangles, bounds) = load_sponza_scene();
-        let bvh = TBvh3::build(&mut triangles);
-        intersect_bh(&bvh, &triangles, &bounds, b)
-    }
+    bench_triangle_bh_suite!(
+        fn unordered_first_intersect..bvh,
+        TBvh3,
+        unordered_first_intersect_bh
+    );
+
+    bench_triangle_bh_suite!(
+        fn unordered_inline_2_intersect..bvh,
+        TBvh3,
+        unordered_inline_intersect_bh::<_, 2>
+    );
 
     #[bench]
     /// Benchmark nearest_to on 1,200 triangles using the recursive [`Bvh`].

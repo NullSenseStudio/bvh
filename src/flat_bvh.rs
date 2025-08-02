@@ -682,11 +682,15 @@ mod tests {
 
 #[cfg(all(feature = "bench", test))]
 mod bench {
-    use crate::testbase::{
-        build_1200_triangles_bh, build_120k_triangles_bh, build_12k_triangles_bh, create_n_cubes,
-        default_bounds, intersect_1200_triangles_bh, intersect_120k_triangles_bh,
-        intersect_12k_triangles_bh, nearest_to_1200_triangles_bh, nearest_to_120k_triangles_bh,
-        nearest_to_12k_triangles_bh, TBvh3, TFlatBvh3,
+    use crate::{
+        bench_triangle_bh_suite,
+        testbase::{
+            build_1200_triangles_bh, build_120k_triangles_bh, build_12k_triangles_bh,
+            create_n_cubes, default_bounds, intersect_bh, nearest_to_1200_triangles_bh,
+            nearest_to_120k_triangles_bh, nearest_to_12k_triangles_bh,
+            unordered_first_intersect_bh, unordered_inline_intersect_bh,
+            unordered_vec_intersect_bh, TBvh3, TFlatBvh3,
+        },
     };
 
     #[bench]
@@ -718,23 +722,29 @@ mod bench {
         build_120k_triangles_bh::<TFlatBvh3>(b);
     }
 
-    #[bench]
-    /// Benchmark intersecting 1,200 triangles using the recursive [`FlatBvh`].
-    fn bench_intersect_1200_triangles_flat_bvh(b: &mut ::test::Bencher) {
-        intersect_1200_triangles_bh::<TFlatBvh3>(b);
-    }
+    bench_triangle_bh_suite!(
+        fn intersect..flat_bvh,
+        TFlatBvh3,
+        intersect_bh
+    );
 
-    #[bench]
-    /// Benchmark intersecting 12,000 triangles using the recursive [`FlatBvh`].
-    fn bench_intersect_12k_triangles_flat_bvh(b: &mut ::test::Bencher) {
-        intersect_12k_triangles_bh::<TFlatBvh3>(b);
-    }
+    bench_triangle_bh_suite!(
+        fn unordered_vec_intersect..flat_bvh,
+        TFlatBvh3,
+        unordered_vec_intersect_bh
+    );
 
-    #[bench]
-    /// Benchmark intersecting 120,000 triangles using the recursive [`FlatBvh`].
-    fn bench_intersect_120k_triangles_flat_bvh(b: &mut ::test::Bencher) {
-        intersect_120k_triangles_bh::<TFlatBvh3>(b);
-    }
+    bench_triangle_bh_suite!(
+        fn unordered_first_intersect..flat_bvh,
+        TFlatBvh3,
+        unordered_first_intersect_bh
+    );
+
+    bench_triangle_bh_suite!(
+        fn unordered_inline_2_intersect..flat_bvh,
+        TFlatBvh3,
+        unordered_inline_intersect_bh::<_, 2>
+    );
 
     #[bench]
     /// Benchmark nearest_to on 1,200 triangles using the recursive [`FlatBvh`].

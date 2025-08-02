@@ -15,6 +15,7 @@ use rand::seq::SliceRandom;
 use rand::SeedableRng;
 use std::collections::HashSet;
 use std::f32;
+use std::hint::black_box;
 
 // TODO These all need to be realtyped and bounded
 
@@ -888,36 +889,169 @@ pub fn intersect_bh<T: BoundingHierarchy<f32, 3>>(
 
         // Traverse the resulting list of positive `Aabb` tests
         for triangle in &hits {
-            ray.intersects_triangle(&triangle.a, &triangle.b, &triangle.c);
+            black_box(ray.intersects_triangle(&triangle.a, &triangle.b, &triangle.c));
         }
     });
 }
 
-/// Benchmark the traversal of a [`BoundingHierarchy`] with `n` triangles.
 #[cfg(feature = "bench")]
-pub fn intersect_n_triangles<T: BoundingHierarchy<f32, 3>>(n: usize, b: &mut ::test::Bencher) {
-    let bounds = default_bounds();
-    let mut triangles = create_n_cubes(n, &bounds);
-    let bh = T::build(&mut triangles);
-    intersect_bh(&bh, &triangles, &bounds, b)
+pub fn traverse_iterator_intersect(
+    bh: &TBvh3,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let hits = bh.traverse_iterator(&ray, triangles);
+
+        // Traverse the resulting list of positive `Aabb` tests
+        for triangle in hits {
+            black_box(ray.intersects_triangle(&triangle.a, &triangle.b, &triangle.c));
+        }
+    });
 }
 
-/// Benchmark the traversal of a [`BoundingHierarchy`] with 1,200 triangles.
 #[cfg(feature = "bench")]
-pub fn intersect_1200_triangles_bh<T: BoundingHierarchy<f32, 3>>(b: &mut ::test::Bencher) {
-    intersect_n_triangles::<T>(100, b);
+pub fn unordered_vec_intersect_bh<T: BoundingHierarchy<f32, 3>>(
+    bh: &T,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let hits = bh.unordered_vec(&ray, triangles);
+
+        // Traverse the resulting list of positive `Shape` tests
+        black_box(for _triangle in &hits {});
+    });
 }
 
-/// Benchmark the traversal of a [`BoundingHierarchy`] with 12,000 triangles.
 #[cfg(feature = "bench")]
-pub fn intersect_12k_triangles_bh<T: BoundingHierarchy<f32, 3>>(b: &mut ::test::Bencher) {
-    intersect_n_triangles::<T>(1_000, b);
+pub fn unordered_first_intersect_bh<T: BoundingHierarchy<f32, 3>>(
+    bh: &T,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let hit = bh.unordered_first(&ray, triangles);
+
+        // Determine if anything had a positive `Shape` test
+        black_box(if let Some(_triangle) = hit {});
+    });
 }
 
-/// Benchmark the traversal of a [`BoundingHierarchy`] with 120,000 triangles.
 #[cfg(feature = "bench")]
-pub fn intersect_120k_triangles_bh<T: BoundingHierarchy<f32, 3>>(b: &mut ::test::Bencher) {
-    intersect_n_triangles::<T>(10_000, b);
+pub fn unordered_inline_intersect_bh<T: BoundingHierarchy<f32, 3>, const N: usize>(
+    bh: &T,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let hits = bh.unordered_inline::<_, _, N>(&ray, triangles);
+
+        // Traverse the resulting list of positive `Shape` tests
+        black_box(for _triangle in &hits {});
+    });
+}
+
+#[cfg(feature = "bench")]
+pub fn unordered_iter_intersect(
+    bh: &TBvh3,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let hits = bh.unordered_iter(&ray, triangles);
+
+        // Traverse the resulting list of positive `Shape` tests
+        black_box(for _triangle in hits {});
+    });
+}
+
+#[cfg(feature = "bench")]
+#[macro_export]
+/// Generates benchmark functions for a [`BoundingHierarchy`] with 100, 1k,
+/// and 10k randomly placed triangulated cubes, and the Sponza test scene.
+/// ## Usage
+/// Invoked via `bench_triangle_bh_suite(fn $prefix..$suffix, $bh_impl, $bench_fn)`
+/// - `$prefix:ident` - function name prefix
+/// - `$suffix:ident` - function name suffix
+/// - `$bh_impl:ident` - a type which implements [`BoundingHierarchy`]
+/// - `$bench_fn:expr` - a function that runs the benchmark with arguments `(&bh_impl, &[Triangle], &TAabb3, &mut Bencher)`
+/// ## Examples
+/// ```
+/// bench_triangle_bh_suite!(fn unordered_vec_intersect..bvh, TBvh3, unordered_vec_intersect_bh);
+///
+/// // expands to
+/// #[bench]
+/// fn bench_unordered_vec_intersect_1200_triangles_bvh(b: &mut ::test::Bencher){ .. }
+/// #[bench]
+/// fn bench_unordered_vec_intersect_12k_triangles_bvh(b: &mut ::test::Bencher){ .. }
+/// #[bench]
+/// fn bench_unordered_vec_intersect_120k_triangles_bvh(b: &mut ::test::Bencher){ .. }
+/// #[bench]
+/// fn bench_unordered_vec_intersect_sponza_bvh(b: &mut ::test::Bencher){ .. }
+/// ```
+macro_rules! bench_triangle_bh_suite {
+    (fn $prefix:ident..$suffix:ident, $bh_impl:ident, $bench_fn:expr) => {
+        #[bench]
+        /// Benchmark 1,200 triangles using a [`BoundingHierarchy`]
+        fn ${concat(bench_, $prefix, _1200_triangles_, $suffix)}(b: &mut ::test::Bencher) {
+            let bounds = $crate::testbase::default_bounds();
+            let mut triangles = $crate::testbase::create_n_cubes(100, &bounds);
+            let bh = <$bh_impl as $crate::bounding_hierarchy::BoundingHierarchy<f32, 3>>::build(&mut triangles);
+            $bench_fn(&bh, &triangles, &bounds, b);
+        }
+
+        #[bench]
+        /// Benchmark 12,000 triangles using a [`BoundingHierarchy`]
+        fn ${concat(bench_, $prefix, _12k_triangles_, $suffix)}(b: &mut ::test::Bencher) {
+            let bounds = $crate::testbase::default_bounds();
+            let mut triangles = $crate::testbase::create_n_cubes(1000, &bounds);
+            let bh = <$bh_impl as $crate::bounding_hierarchy::BoundingHierarchy<f32, 3>>::build(&mut triangles);
+            $bench_fn(&bh, &triangles, &bounds, b);
+        }
+
+        #[bench]
+        /// Benchmark 120,000 triangles using a [`BoundingHierarchy`]
+        fn ${concat(bench_, $prefix, _120k_triangles_, $suffix)}(b: &mut ::test::Bencher) {
+            let bounds = $crate::testbase::default_bounds();
+            let mut triangles = $crate::testbase::create_n_cubes(10000, &bounds);
+            let bh = <$bh_impl as $crate::bounding_hierarchy::BoundingHierarchy<f32, 3>>::build(&mut triangles);
+            $bench_fn(&bh, &triangles, &bounds, b);
+        }
+
+        #[bench]
+        /// Benchmark the Sponza scene using a [`BoundingHierarchy`]
+        fn ${concat(bench_, $prefix, _sponza_, $suffix)}(b: &mut ::test::Bencher) {
+            let (mut triangles, bounds) = $crate::testbase::load_sponza_scene();
+            let bh = <$bh_impl as $crate::bounding_hierarchy::BoundingHierarchy<f32, 3>>::build(&mut triangles);
+            $bench_fn(&bh, &triangles, &bounds, b);
+        }
+    };
 }
 
 /// Benchmark nearest_to on a `triangles` list without acceleration structures.

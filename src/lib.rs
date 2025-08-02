@@ -77,7 +77,7 @@
 //!
 
 #![deny(missing_docs)]
-#![cfg_attr(feature = "bench", feature(test))]
+#![cfg_attr(feature = "bench", feature(macro_metavar_expr_concat, test))]
 #![cfg_attr(feature = "simd", feature(min_specialization))]
 
 #[cfg(all(feature = "bench", test))]

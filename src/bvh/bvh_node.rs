@@ -414,14 +414,14 @@ impl<T: BHValue, const D: usize> BvhNode<T, D> {
                         child_l_index,
                         state.clone(),
                     )?;
-                    BvhNode::unordered_collect_recursive(
+                    return BvhNode::unordered_collect_recursive(
                         nodes,
                         query,
                         shapes,
                         collection,
                         child_r_index,
                         state,
-                    )?;
+                    );
                 } else {
                     let child_l_state = query.aabb_match(state.clone(), child_l_aabb);
                     if child_l_state.coverage() != Coverage::Excluded {
@@ -436,14 +436,14 @@ impl<T: BHValue, const D: usize> BvhNode<T, D> {
                     }
                     let child_r_state = query.aabb_match(state, child_r_aabb);
                     if child_r_state.coverage() != Coverage::Excluded {
-                        BvhNode::unordered_collect_recursive(
+                        return BvhNode::unordered_collect_recursive(
                             nodes,
                             query,
                             shapes,
                             collection,
                             child_r_index,
                             child_r_state,
-                        )?;
+                        );
                     }
                 }
             }

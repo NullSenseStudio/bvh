@@ -3,7 +3,10 @@ use crate::aabb::{Aabb, Bounded, IntersectsAabb};
 use crate::bounding_hierarchy::{BHShape, BHValue, BoundingHierarchy};
 use crate::bvh::{Bvh, BvhNode};
 use crate::point_query::PointDistance;
-use crate::query::{Coverage, NodeState, UnorderedCollect, UnorderedQuery};
+use crate::query::{
+    Coverage, NodeState, OrderedCollect, OrderedItem, OrderedQuery, UnorderedCollect,
+    UnorderedItem, UnorderedQuery,
+};
 
 use nalgebra::Point;
 use num::Float;
@@ -597,7 +600,7 @@ impl<T: BHValue + std::fmt::Display, const D: usize> BoundingHierarchy<T, D> for
                 let shape = &shapes[node.shape_index as usize];
                 if aabb_match!(&shape.aabb()) {
                     if let Some(byproduct) = query.shape_match(state, shape) {
-                        if collection.ingress(shape, byproduct) {
+                        if collection.ingress(UnorderedItem { shape, byproduct }) {
                             break;
                         }
                     }
@@ -617,6 +620,72 @@ impl<T: BHValue + std::fmt::Display, const D: usize> BoundingHierarchy<T, D> for
             }
         }
 
+        collection
+    }
+
+    /// Traverses the [`FlatBvh`] iteratively.
+    /// Returns a subset of `shapes` in ascending order by distance,
+    /// in which [`OrderedQuery::shape_distance`] returns [`Some`],
+    fn ordered_collect<'shape, Query, Shape, Collection>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Collection
+    where
+        Shape: Bounded<T, D>,
+        Query: OrderedQuery<'shape, T, D, Shape>,
+        Collection: OrderedCollect<T, &'shape Shape, Query::Byproduct>,
+    {
+        let mut collection = Collection::new();
+        let mut index = 0;
+        let mut state = Query::State::new_pending();
+
+        // The traversal loop should terminate when `max_length` is set as the next node index.
+        let max_length = self.len();
+
+        // Iterate while the node index is valid.
+        while index < max_length {
+            debug_assert_ne!(state.coverage(), Coverage::Excluded);
+            let node = &self[index];
+
+            if node.is_leaf() {
+                let shape = &shapes[node.shape_index as usize];
+                let dist;
+                (dist, state) = query.aabb_distance(state, &shape.aabb());
+                if state.coverage() != Coverage::Excluded
+                    && !collection.is_distance_excluded(*dist.start())
+                {
+                    if let Some((distance, byproduct)) = query.shape_distance(state, shape) {
+                        if !collection.is_distance_excluded(distance) {
+                            collection.ingress(OrderedItem {
+                                distance,
+                                shape,
+                                byproduct,
+                            });
+                        }
+                    }
+                }
+                // Exit the current node.
+                state = Query::State::new_pending();
+                index = node.exit_index as usize;
+            } else {
+                let dist;
+                (dist, state) = query.aabb_distance(state, &node.aabb);
+                if state.coverage() != Coverage::Excluded
+                    && !collection.is_distance_excluded(*dist.start())
+                {
+                    // If entry_index is not MAX_UINT32 and the Aabb test passes, then
+                    // proceed to the node in entry_index (which goes down the bvh branch).
+                    index = node.entry_index as usize;
+                } else {
+                    // If entry_index is not MAX_UINT32 and the Aabb test fails, then
+                    // proceed to the node in exit_index (which defines the next untested partition).
+                    state = Query::State::new_pending();
+                    index = node.exit_index as usize;
+                }
+            }
+        }
+        collection.egress(query);
         collection
     }
 

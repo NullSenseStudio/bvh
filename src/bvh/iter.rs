@@ -1,7 +1,6 @@
 use crate::aabb::{Bounded, IntersectsAabb};
 use crate::bounding_hierarchy::BHValue;
 use crate::bvh::{Bvh, BvhNode};
-use crate::query::{Coverage, NodeState, UnorderedItem, UnorderedQuery};
 
 /// Iterator to traverse a [`Bvh`] without memory allocations
 pub struct BvhTraverseIterator<
@@ -188,120 +187,6 @@ pub(crate) fn iter_initially_has_node<
     }
 }
 
-/// Iterator to traverse a [`Bvh`] without memory allocations.
-/// This deviates from [`BvhTraverseIterator`] by using a more flexible [`UnorderedQuery`] trait.
-pub struct BvhUnorderedIterator<'bvh, 'query, 'shape, T, const D: usize, Query, Shape>
-where
-    T: BHValue,
-    Query: UnorderedQuery<'shape, T, D, Shape>,
-    Shape: Bounded<T, D>,
-{
-    bvh: &'bvh Bvh<T, D>,
-    query: &'query Query,
-    shapes: &'shape [Shape],
-    stack: heapless::Vec<(usize, Query::State), 32>,
-}
-
-impl<'bvh, 'query, 'shape, T, const D: usize, Query, Shape>
-    BvhUnorderedIterator<'bvh, 'query, 'shape, T, D, Query, Shape>
-where
-    T: BHValue,
-    Query: UnorderedQuery<'shape, T, D, Shape>,
-    Shape: Bounded<T, D>,
-{
-    /// Creates a new [`BvhUnorderedIterator`].
-    pub fn new(bvh: &'bvh Bvh<T, D>, query: &'query Query, shapes: &'shape [Shape]) -> Self {
-        let mut stack = heapless::Vec::new();
-        match bvh.nodes.first() {
-            None => (), // Empty BVH = empty stack
-            Some(BvhNode::Leaf { shape_index, .. }) => {
-                // The BVH contains only one shape.
-                // We must determine state from its AABB before testing the shape.
-                let state =
-                    query.aabb_match(Query::State::new_pending(), &shapes[*shape_index].aabb());
-                if state.coverage() != Coverage::Excluded {
-                    let _ = stack.push((0, state));
-                }
-            }
-            Some(_) => {
-                let _ = stack.push((0, Query::State::new_pending()));
-            }
-        }
-
-        BvhUnorderedIterator {
-            bvh,
-            query,
-            shapes,
-            stack,
-        }
-    }
-
-    /// Pushes a node on the end of the stack.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the stack overflows.
-    fn push_stack(&mut self, node_index: usize, state: Query::State) {
-        // TODO: Prevent overflow https://github.com/svenstaro/bvh/issues/136
-        self.stack
-            .push((node_index, state))
-            .map_err(|_| ())
-            .expect("BvhUnorderedIterator stack overflow");
-    }
-}
-
-impl<'bvh, 'query, 'shape, T, const D: usize, Query, Shape> Iterator
-    for BvhUnorderedIterator<'bvh, 'query, 'shape, T, D, Query, Shape>
-where
-    T: BHValue,
-    Query: UnorderedQuery<'shape, T, D, Shape>,
-    Shape: Bounded<T, D>,
-{
-    type Item = UnorderedItem<&'shape Shape, Query::Byproduct>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let (mut node_index, mut state) = self.stack.pop()?;
-        loop {
-            debug_assert_ne!(state.coverage(), Coverage::Excluded);
-            match self.bvh.nodes[node_index] {
-                BvhNode::Node {
-                    child_l_index,
-                    ref child_l_aabb,
-                    child_r_index,
-                    ref child_r_aabb,
-                    ..
-                } => {
-                    // Only right child nodes are pushed so they are traversed last.
-                    // This matches unordered_collect_recursive's traversal order with the same query.
-                    if state.coverage() == Coverage::Included {
-                        self.push_stack(child_r_index, state.clone());
-                        node_index = child_l_index;
-                        continue;
-                    } else {
-                        let child_r_state = self.query.aabb_match(state.clone(), child_r_aabb);
-                        if child_r_state.coverage() != Coverage::Excluded {
-                            self.push_stack(child_r_index, child_r_state);
-                        }
-                        let child_l_state = self.query.aabb_match(state, child_l_aabb);
-                        if child_l_state.coverage() != Coverage::Excluded {
-                            node_index = child_l_index;
-                            state = child_l_state;
-                            continue;
-                        }
-                    }
-                }
-                BvhNode::Leaf { shape_index, .. } => {
-                    let shape = &self.shapes[shape_index];
-                    if let Some(byproduct) = self.query.shape_match(state, shape) {
-                        return Some(UnorderedItem { shape, byproduct });
-                    }
-                }
-            }
-            (node_index, state) = self.stack.pop()?;
-        }
-    }
-}
-
 // Copy of part of the BH testing in testbase.
 // TODO: Once iterators are part of the BoundingHierarchy trait we can move all this to testbase.
 #[cfg(test)]
@@ -480,10 +365,7 @@ mod tests {
 mod bench {
     use crate::{
         bench_triangle_bh_suite,
-        testbase::{
-            create_ray, load_sponza_scene, traverse_iterator_intersect, unordered_iter_intersect,
-            TBvh3,
-        },
+        testbase::{create_ray, load_sponza_scene, traverse_iterator_intersect, TBvh3},
     };
 
     #[bench]
@@ -542,11 +424,5 @@ mod bench {
         fn traverse_iterator_intersect..bvh,
         TBvh3,
         traverse_iterator_intersect
-    );
-
-    bench_triangle_bh_suite!(
-        fn unordered_iter_intersect..bvh,
-        TBvh3,
-        unordered_iter_intersect
     );
 }

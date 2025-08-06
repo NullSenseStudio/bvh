@@ -1,7 +1,10 @@
 use crate::aabb::{Aabb, Bounded, IntersectsAabb};
 use crate::bounding_hierarchy::{BHShape, BHValue};
 use crate::point_query::PointDistance;
-use crate::query::{Coverage, NodeState, UnorderedCollect, UnorderedQuery};
+use crate::query::{
+    Coverage, NodeState, OrderedCollect, OrderedItem, OrderedQuery, UnorderedCollect,
+    UnorderedItem, UnorderedQuery,
+};
 use crate::utils::{joint_aabb_of_shapes, Bucket};
 use std::cell::RefCell;
 use std::marker::PhantomData;
@@ -450,13 +453,75 @@ impl<T: BHValue, const D: usize> BvhNode<T, D> {
             BvhNode::Leaf { shape_index, .. } => {
                 let shape = &shapes[shape_index];
                 if let Some(byproduct) = query.shape_match(state, shape) {
-                    if collection.ingress(shape, byproduct) {
+                    if collection.ingress(UnorderedItem { shape, byproduct }) {
                         return ControlFlow::Break(());
                     }
                 }
             }
         }
         ControlFlow::Continue(())
+    }
+
+    /// Traverses the [`Bvh`] recursively and pushes all matching shapes into the `collection`.
+    pub(crate) fn ordered_collect_recursive<'shape, Query, Shape>(
+        nodes: &[BvhNode<T, D>],
+        query: &Query,
+        shapes: &'shape [Shape],
+        collection: &mut impl OrderedCollect<T, &'shape Shape, Query::Byproduct>,
+        node_index: usize,
+        state: Query::State,
+    ) where
+        Query: OrderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        debug_assert_ne!(state.coverage(), Coverage::Excluded);
+        match nodes[node_index] {
+            BvhNode::Node {
+                child_l_index,
+                ref child_l_aabb,
+                child_r_index,
+                ref child_r_aabb,
+                ..
+            } => {
+                // Compute the distance and state of both children
+                let mut children = [
+                    (
+                        child_l_index,
+                        query.aabb_distance(state.clone(), child_l_aabb),
+                    ),
+                    (child_r_index, query.aabb_distance(state, child_r_aabb)),
+                ];
+
+                // Sort children to go to the best candidate first and have a better chance of pruning
+                if children[0].1 .0.start() > children[1].1 .0.start() {
+                    children.swap(0, 1);
+                }
+
+                // Traverse children
+                for (index, (child_dist, state)) in children {
+                    if collection.is_distance_excluded(*child_dist.start()) {
+                        return;
+                    }
+                    if state.coverage() != Coverage::Excluded {
+                        Self::ordered_collect_recursive(
+                            nodes, query, shapes, collection, index, state,
+                        );
+                    }
+                }
+            }
+            BvhNode::Leaf { shape_index, .. } => {
+                let shape = &shapes[shape_index];
+                if let Some((distance, byproduct)) = query.shape_distance(state, shape) {
+                    if !collection.is_distance_excluded(distance) {
+                        collection.ingress(OrderedItem {
+                            distance,
+                            shape,
+                            byproduct,
+                        })
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -23,8 +23,22 @@ impl NodeState for Coverage {
     }
 }
 
-/// A shape and byproduct pair produced by an unordered query.
+/// A shape match produced by an [`UnorderedQuery`].
+///
+/// [`UnorderedQuery`]: ../trait.UnorderedQuery.html
 pub struct UnorderedItem<Shape, Byproduct> {
+    /// A shape that matched the query.
+    pub shape: Shape,
+    /// Any additional information produced by the query.
+    pub byproduct: Byproduct,
+}
+
+/// A shape match produced by an [`OrderedQuery`].
+///
+/// [`OrderedQuery`]: ../trait.OrderedQuery.html
+pub struct OrderedItem<T, Shape, Byproduct> {
+    /// The distance to the shape produced by the query.
+    pub distance: T,
     /// A shape that matched the query.
     pub shape: Shape,
     /// Any additional information produced by the query.

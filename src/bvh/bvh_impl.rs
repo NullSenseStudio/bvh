@@ -5,9 +5,13 @@
 //!
 use crate::aabb::{Aabb, Bounded, IntersectsAabb};
 use crate::bounding_hierarchy::{BHShape, BHValue, BoundingHierarchy};
-use crate::bvh::iter::{BvhTraverseIterator, BvhUnorderedIterator};
+use crate::bvh::iter::BvhTraverseIterator;
+use crate::bvh::{BvhOrderedIterator, BvhUnorderedIterator};
 use crate::point_query::PointDistance;
-use crate::query::{Coverage, NodeState, UnorderedCollect, UnorderedItem, UnorderedQuery};
+use crate::query::{
+    Coverage, NodeState, OrderedCollect, OrderedItem, OrderedQuery, UnorderedCollect,
+    UnorderedItem, UnorderedQuery,
+};
 use crate::ray::Ray;
 use crate::utils::joint_aabb_of_shapes;
 
@@ -261,7 +265,7 @@ impl<T: BHValue, const D: usize> Bvh<T, D> {
                 if state.coverage() == Coverage::Excluded {
                     return collection;
                 } else if let Some(byproduct) = query.shape_match(state, shape) {
-                    collection.ingress(shape, byproduct);
+                    collection.ingress(UnorderedItem { shape, byproduct });
                 }
             }
             Some(_) => {
@@ -333,6 +337,111 @@ impl<T: BHValue, const D: usize> Bvh<T, D> {
         Shape: Bounded<T, D>,
     {
         BvhUnorderedIterator::new(self, query, shapes)
+    }
+
+    /// Traverses the [`Bvh`].
+    /// Returns a subset of `shapes` in ascending order by distance,
+    /// in which [`OrderedQuery::shape_distance`] returns [`Some`].
+    pub fn ordered_collect<'shape, Query, Shape, Collection>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Collection
+    where
+        Shape: Bounded<T, D>,
+        Query: OrderedQuery<'shape, T, D, Shape>,
+        Collection: OrderedCollect<T, &'shape Shape, Query::Byproduct>,
+    {
+        let mut collection = Collection::new();
+        match self.nodes.first() {
+            None => (), // Empty BVH
+            Some(BvhNode::Leaf { shape_index, .. }) => {
+                // The BVH contains only one shape.
+                // We must determine state from its AABB before testing the shape.
+                let shape = &shapes[*shape_index];
+                let aabb = shape.aabb();
+                let (_, state) = query.aabb_distance(Query::State::new_pending(), &aabb);
+                if state.coverage() == Coverage::Excluded {
+                    return collection;
+                } else if let Some((distance, byproduct)) = query.shape_distance(state, shape) {
+                    collection.ingress(OrderedItem {
+                        distance,
+                        shape,
+                        byproduct,
+                    });
+                }
+            }
+            Some(_) => BvhNode::ordered_collect_recursive(
+                &self.nodes,
+                query,
+                shapes,
+                &mut collection,
+                0,
+                Query::State::new_pending(),
+            ),
+        }
+        collection.egress(query);
+        collection
+    }
+
+    /// Traverses the [`Bvh`].
+    /// Returns the first of `shapes` with the lowest distance,
+    /// in which [`OrderedQuery::shape_distance`] returns [`Some`].
+    pub fn ordered_first<'shape, Query, Shape>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Option<OrderedItem<T, &'shape Shape, Query::Byproduct>>
+    where
+        Query: OrderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        self.ordered_collect(query, shapes)
+    }
+
+    /// Traverses the [`Bvh`].
+    /// Returns a subset of `shapes` in ascending order by distance,
+    /// in which [`OrderedQuery::shape_distance`] returns [`Some`].
+    pub fn ordered_vec<'shape, Query, Shape>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Vec<OrderedItem<T, &'shape Shape, Query::Byproduct>>
+    where
+        Query: OrderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        self.ordered_collect(query, shapes)
+    }
+
+    /// Traverses the [`Bvh`].
+    /// Returns up to `N` of `shapes` in ascending order by distance,
+    /// in which [`OrderedQuery::shape_distance`] returns [`Some`].
+    pub fn ordered_inline<'shape, Query, Shape, const N: usize>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> heapless::Vec<OrderedItem<T, &'shape Shape, Query::Byproduct>, N>
+    where
+        Query: OrderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        self.ordered_collect(query, shapes)
+    }
+
+    /// Creates a [`BvhOrderedIterator`] to traverse the [`Bvh`].
+    /// Returns a subset of `shapes` in ascending order by distance,
+    /// in which [`OrderedQuery::shape_distance`] returns [`Some`].
+    pub fn ordered_iter<'bvh, 'query, 'shape, Query, Shape>(
+        &'bvh self,
+        query: &'query Query,
+        shapes: &'shape [Shape],
+    ) -> BvhOrderedIterator<'bvh, 'query, 'shape, T, D, Query, Shape>
+    where
+        Query: OrderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        BvhOrderedIterator::new(self, query, shapes)
     }
 
     /// Prints the [`Bvh`] in a tree-like visualization.
@@ -612,6 +721,19 @@ impl<T: BHValue + std::fmt::Display, const D: usize> BoundingHierarchy<T, D> for
         Collection: UnorderedCollect<&'shape Shape, Query::Byproduct>,
     {
         self.unordered_collect(query, shapes)
+    }
+
+    fn ordered_collect<'shape, Query, Shape, Collection>(
+        &self,
+        query: &Query,
+        shapes: &'shape [Shape],
+    ) -> Collection
+    where
+        Shape: Bounded<T, D>,
+        Query: OrderedQuery<'shape, T, D, Shape>,
+        Collection: OrderedCollect<T, &'shape Shape, Query::Byproduct>,
+    {
+        self.ordered_collect(query, shapes)
     }
 
     fn pretty_print(&self) {

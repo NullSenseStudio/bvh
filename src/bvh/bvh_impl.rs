@@ -776,8 +776,9 @@ mod tests {
     use crate::{
         bounding_hierarchy::BoundingHierarchy,
         testbase::{
-            build_empty_bh, build_some_bh, nearest_to_some_bh, traverse_some_bh, TBvh3, TBvhNode3,
-            TPoint3, TRay3, TVector3, Triangle, UnitBox,
+            build_empty_bh, build_some_bh, different_shape_aabb_order_bh, nearest_to_some_bh,
+            ray_triangle_intersection_bh, traverse_some_bh, verify_ordered_bvh,
+            verify_unordered_bvh, TBvh3, TBvhNode3, TPoint3, TRay3, TVector3, UnitBox,
         },
     };
 
@@ -902,9 +903,12 @@ mod tests {
         assert!(bvh.nearest_traverse_iterator(&ray, &boxes).next().is_none());
         assert!(bvh.unordered_vec(&ray, &boxes).is_empty());
         assert!(bvh.unordered_iter(&ray, &boxes).next().is_none());
+        assert!(bvh.ordered_vec(&ray, &boxes).is_empty());
+        assert!(bvh.ordered_iter(&ray, &boxes).next().is_none());
         let flat_bvh = bvh.flatten();
         assert!(flat_bvh.traverse(&ray, &boxes).is_empty());
         assert!(flat_bvh.unordered_vec(&ray, &boxes).is_empty());
+        assert!(flat_bvh.ordered_vec(&ray, &boxes).is_empty());
     }
 
     /// Make sure the root node can be returned when it is intersected.
@@ -919,43 +923,25 @@ mod tests {
         assert_eq!(bvh.nearest_traverse_iterator(&ray, &boxes).count(), 1);
         assert_eq!(bvh.unordered_vec(&ray, &boxes).len(), 1);
         assert_eq!(bvh.unordered_iter(&ray, &boxes).count(), 1);
+        assert_eq!(bvh.ordered_vec(&ray, &boxes).len(), 1);
+        assert_eq!(bvh.ordered_iter(&ray, &boxes).count(), 1);
         let flat_bvh = bvh.flatten();
         assert_eq!(flat_bvh.traverse(&ray, &boxes).len(), 1);
         assert_eq!(flat_bvh.unordered_vec(&ray, &boxes).len(), 1);
+        assert_eq!(flat_bvh.ordered_vec(&ray, &boxes).len(), 1);
     }
 
-    /// Verify that UnorderedQuery tests shape geometry.
+    /// Verify that UnorderedQuery/OrderedQuery tests shape geometry.
     #[test]
-    fn test_unordered_ray_triangle_intersection() {
-        let mut shapes = [
-            Triangle::new(
-                TPoint3::new(1.0, 1.0, 1.0),
-                TPoint3::new(1.0, -1.0, 1.0),
-                TPoint3::new(-1.0, -1.0, 1.0),
-            ),
-            Triangle::new(
-                TPoint3::new(-1.0, 1.0, 2.0),
-                TPoint3::new(1.0, -1.0, 2.0),
-                TPoint3::new(-1.0, -1.0, 2.0),
-            ),
-        ];
-        let bvh = TBvh3::build(&mut shapes);
+    fn test_query_ray_triangle_intersection() {
+        ray_triangle_intersection_bh(verify_unordered_bvh);
+        ray_triangle_intersection_bh(verify_ordered_bvh);
+    }
 
-        {
-            // The ray intersects both AABBs, but only the first triangle.
-            let ray = TRay3::new(TPoint3::new(0.5, 0.5, 0.0), TVector3::new(0.0, 0.0, 1.0));
-            let hit = bvh.unordered_inline::<_, _, 2>(&ray, &shapes);
-            assert_eq!(hit.len(), 1);
-            assert_eq!(hit[0].shape, &shapes[0]);
-        }
-
-        {
-            // The ray intersects both AABBs, but only the second triangle.
-            let ray = TRay3::new(TPoint3::new(-0.5, 0.5, 0.0), TVector3::new(0.0, 0.0, 1.0));
-            let hit = bvh.unordered_inline::<_, _, 2>(&ray, &shapes);
-            assert_eq!(hit.len(), 1);
-            assert_eq!(hit[0].shape, &shapes[1]);
-        }
+    #[test]
+    /// Verify results are correctly ordered by shape distances rather than AABB distances.
+    fn test_different_shape_aabb_order() {
+        different_shape_aabb_order_bh(verify_ordered_bvh);
     }
 }
 

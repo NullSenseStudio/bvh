@@ -2,9 +2,9 @@
 
 use crate::aabb::{Aabb, Bounded, IntersectsAabb};
 use crate::ball::Sphere;
-use crate::bounding_hierarchy::{BHShape, BoundingHierarchy};
+use crate::bounding_hierarchy::{BHShape, BHValue, BoundingHierarchy};
 use crate::point_query::PointDistance;
-use crate::query::{Coverage, UnorderedQuery};
+use crate::query::{Coverage, NodeState, OrderedItem, OrderedQuery, UnorderedItem, UnorderedQuery};
 
 use num::{FromPrimitive, Integer};
 use obj::raw::object::Polygon;
@@ -13,9 +13,10 @@ use proptest::prelude::*;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::SeedableRng;
-use std::collections::HashSet;
-use std::f32;
+use std::collections::{HashMap, HashSet};
 use std::hint::black_box;
+use std::ops::RangeInclusive;
+use std::{f32, usize};
 
 // TODO These all need to be realtyped and bounded
 
@@ -119,9 +120,78 @@ where
         }
     }
 
-    fn shape_match(&self, _state: Self::State, _shape: &'_ UnitBox) -> Option<Self::Byproduct> {
-        // A UnitBox is its own AABB, and a positive AABB test is always performed prior.
-        Some(())
+    fn shape_match(&self, _state: Self::State, shape: &'_ UnitBox) -> Option<Self::Byproduct> {
+        if self.intersects_aabb(&shape.aabb()) {
+            Some(())
+        } else {
+            None
+        }
+    }
+}
+
+impl OrderedQuery<'_, f32, 3, UnitBox> for TRay3 {
+    type Byproduct = ();
+    type State = Coverage;
+
+    fn aabb_distance(
+        &self,
+        _state: Self::State,
+        aabb: &Aabb<f32, 3>,
+    ) -> (RangeInclusive<f32>, Self::State) {
+        match self.intersection_slice_for_aabb(aabb) {
+            Some((near, far)) => (near..=far, Coverage::Pending),
+            None => (0f32..=0f32, Coverage::Excluded),
+        }
+    }
+
+    fn shape_distance(
+        &self,
+        _state: Self::State,
+        shape: &'_ UnitBox,
+    ) -> Option<(f32, Self::Byproduct)> {
+        self.intersection_slice_for_aabb(&shape.aabb())
+            .map(|(near, _)| (near, ()))
+    }
+
+    fn internal_distance(&self, external_distance: f32) -> f32 {
+        external_distance
+    }
+
+    fn external_distance(&self, internal_distance: f32) -> f32 {
+        internal_distance
+    }
+}
+
+impl OrderedQuery<'_, f32, 3, TAabb3> for TRay3 {
+    type Byproduct = ();
+    type State = Coverage;
+
+    fn aabb_distance(
+        &self,
+        _state: Self::State,
+        aabb: &Aabb<f32, 3>,
+    ) -> (RangeInclusive<f32>, Self::State) {
+        match self.intersection_slice_for_aabb(aabb) {
+            Some((near, far)) => (near..=far, Coverage::Pending),
+            None => (0f32..=0f32, Coverage::Excluded),
+        }
+    }
+
+    fn shape_distance(
+        &self,
+        _state: Self::State,
+        shape: &'_ TAabb3,
+    ) -> Option<(f32, Self::Byproduct)> {
+        self.intersection_slice_for_aabb(shape)
+            .map(|(near, _)| (near, ()))
+    }
+
+    fn internal_distance(&self, external_distance: f32) -> f32 {
+        external_distance
+    }
+
+    fn external_distance(&self, internal_distance: f32) -> f32 {
+        internal_distance
     }
 }
 
@@ -177,16 +247,7 @@ fn traverse_and_verify<BH: BoundingHierarchy<f32, 3>>(
         );
     }
 
-    let hit_shapes = bh.unordered_vec(query, all_shapes);
-
-    assert_eq!(expected_shapes.len(), hit_shapes.len());
-    for item in hit_shapes {
-        assert!(
-            expected_shapes.contains(&item.shape.id),
-            "unexpected shape {}",
-            item.shape.id
-        );
-    }
+    verify_unordered_bh(bh, query, all_shapes);
 }
 
 /// Perform some fixed intersection tests on [`BoundingHierarchy`] structures.
@@ -314,6 +375,7 @@ pub fn nearest_to_some_bh<BH: BoundingHierarchy<f32, 3>>() {
     }
     for point in query_points {
         nearest_to_and_verify(point, &bvh, &triangles);
+        verify_ordered_bh(&bvh, &point, &triangles);
     }
 }
 
@@ -341,6 +403,190 @@ fn nearest_to_and_verify<BH: BoundingHierarchy<f32, 3>>(
         }
     }
     assert_eq!(result.unwrap(), best);
+}
+
+/// Verifies that the traversed result of an [`UnorderedQuery`] is correct.
+/// The query's [`UnorderedQuery::shape_match`] must not rely on a
+/// [`Coverage::Pending`] state always being a positive shape test,
+/// as this function is used on `all_shapes` and is expected to correctly
+/// determine a list of expected shapes to compare against `query_result`.
+pub fn verify_unordered<'shape, Shape, Byproduct, Query>(
+    query: &Query,
+    query_result: impl IntoIterator<Item = UnorderedItem<&'shape Shape, Byproduct>>,
+    all_shapes: &'shape [Shape],
+    max_result_len: usize,
+) where
+    Query: UnorderedQuery<'shape, f32, 3, Shape>,
+{
+    let mut expected_shapes: HashSet<*const Shape> = HashSet::new();
+    for shape in all_shapes {
+        if let Some(_) = query.shape_match(Query::State::new_pending(), shape) {
+            expected_shapes.insert(shape);
+        }
+    }
+
+    let mut result_shapes: HashSet<*const Shape> = HashSet::new();
+    for item in query_result {
+        assert!(
+            expected_shapes.contains(&(item.shape as *const Shape)),
+            "not an expected shape"
+        );
+        assert!(
+            result_shapes.insert(item.shape),
+            "duplicate shape"
+        );
+    }
+    let expected_len = expected_shapes.len().min(max_result_len);
+    assert_eq!(result_shapes.len(), expected_len, "incorrect result length");
+}
+
+/// Verifies that the traversed result of an [`OrderedQuery`] is correct.
+pub fn verify_ordered<'shape, T: BHValue, const D: usize, Shape: 'shape, Query>(
+    query: &Query,
+    query_result: impl IntoIterator<Item = OrderedItem<T, &'shape Shape, Query::Byproduct>>,
+    all_shapes: &'shape [Shape],
+    max_result_len: usize,
+) where
+    Query: OrderedQuery<'shape, T, D, Shape>,
+{
+    // The order of equally-distanced shapes is unstable, so we must check the
+    // shape/distance pair is correct along with the sorted list of distances.
+    let mut expected_shape_distances: HashMap<*const Shape, T> = HashMap::new();
+    let mut expected_sorted_distances = Vec::new();
+    for shape in all_shapes {
+        if let Some((distance, _)) = query.shape_distance(Query::State::new_pending(), shape) {
+            expected_shape_distances.insert(shape, query.external_distance(distance));
+            // external_distance() is applied after sorting so that negated distances reverse order
+            expected_sorted_distances.push(distance);
+        }
+    }
+    expected_sorted_distances
+        .sort_unstable_by(|a, b| a.partial_cmp(b).expect("distance cannot be sorted"));
+    expected_sorted_distances
+        .iter_mut()
+        .for_each(|dist| *dist = query.external_distance(*dist));
+
+    let mut result_shapes: HashSet<*const Shape> = HashSet::new();
+    for (item, ordered_distance) in query_result.into_iter().zip(expected_sorted_distances) {
+        let shape_distance = expected_shape_distances
+            .get(&(item.shape as *const Shape))
+            .expect("not an expected shape");
+        assert_eq!(
+            &item.distance, shape_distance,
+            "incorrect shape/distance pair"
+        );
+        assert_eq!(
+            &item.distance, &ordered_distance,
+            "incorrect ordered distance"
+        );
+        assert!(
+            result_shapes.insert(item.shape),
+            "duplicate shape"
+        );
+    }
+    let expected_len = expected_shape_distances.len().min(max_result_len);
+    assert_eq!(result_shapes.len(), expected_len, "incorrect result length");
+}
+
+pub fn verify_unordered_bh<Shape: Bounded<f32, 3>, BH: BoundingHierarchy<f32, 3>>(
+    bh: &BH,
+    query: &impl for<'shape> UnorderedQuery<'shape, f32, 3, Shape>,
+    shapes: &[Shape],
+) {
+    verify_unordered(query, bh.unordered_vec(query, shapes), shapes, usize::MAX);
+    verify_unordered(query, bh.unordered_first(query, shapes), shapes, 1);
+    verify_unordered(
+        query,
+        bh.unordered_inline::<_, _, 2>(query, shapes),
+        shapes,
+        2,
+    );
+}
+
+pub fn verify_unordered_bvh<Shape: Bounded<f32, 3>>(
+    bvh: &TBvh3,
+    query: &impl for<'shape> UnorderedQuery<'shape, f32, 3, Shape>,
+    shapes: &[Shape],
+) {
+    verify_unordered_bh(bvh, query, shapes);
+    verify_unordered(query, bvh.unordered_iter(query, shapes), shapes, usize::MAX);
+}
+
+pub fn verify_ordered_bh<Shape: Bounded<f32, 3>, BH: BoundingHierarchy<f32, 3>>(
+    bh: &BH,
+    query: &impl for<'shape> OrderedQuery<'shape, f32, 3, Shape>,
+    shapes: &[Shape],
+) {
+    verify_ordered(query, bh.ordered_vec(query, shapes), shapes, usize::MAX);
+    verify_ordered(query, bh.ordered_first(query, shapes), shapes, 1);
+    verify_ordered(
+        query,
+        bh.ordered_inline::<_, _, 2>(query, shapes),
+        shapes,
+        2,
+    );
+}
+
+pub fn verify_ordered_bvh<Shape: Bounded<f32, 3>>(
+    bvh: &TBvh3,
+    query: &impl for<'shape> OrderedQuery<'shape, f32, 3, Shape>,
+    shapes: &[Shape],
+) {
+    verify_ordered_bh(bvh, query, shapes);
+    verify_ordered(query, bvh.ordered_iter(query, shapes), shapes, usize::MAX);
+}
+
+/// Verify that UnorderedQuery/OrderedQuery tests shape geometry.
+pub fn ray_triangle_intersection_bh<BH, F>(f: F)
+where
+    BH: BoundingHierarchy<f32, 3>,
+    F: Fn(&BH, &TRay3, &[Triangle]),
+{
+    let mut shapes = [
+        Triangle::new(
+            TPoint3::new(1.0, 1.0, 1.0),
+            TPoint3::new(1.0, -1.0, 1.0),
+            TPoint3::new(-1.0, -1.0, 1.0),
+        ),
+        Triangle::new(
+            TPoint3::new(-1.0, 1.0, 2.0),
+            TPoint3::new(1.0, -1.0, 2.0),
+            TPoint3::new(-1.0, -1.0, 2.0),
+        ),
+    ];
+    let bh = BH::build(&mut shapes);
+
+    // The ray intersects both AABBs, but only the first triangle.
+    let ray = TRay3::new(TPoint3::new(0.5, 0.5, 0.0), TVector3::new(0.0, 0.0, 1.0));
+    f(&bh, &ray, &shapes);
+
+    // The ray intersects both AABBs, but only the second triangle.
+    let ray = TRay3::new(TPoint3::new(-0.5, 0.5, 0.0), TVector3::new(0.0, 0.0, 1.0));
+    f(&bh, &ray, &shapes);
+}
+
+/// Verify results are correctly ordered by shape distances rather than AABB distances.
+pub fn different_shape_aabb_order_bh<BH, F>(f: F)
+where
+    BH: BoundingHierarchy<f32, 3>,
+    F: Fn(&BH, &TRay3, &[Triangle]),
+{
+    let mut shapes = [
+        Triangle::new(
+            TPoint3::new(-0.5, -0.5, -1.0),
+            TPoint3::new(1.5, -0.5, 1.0),
+            TPoint3::new(-0.5, 1.5, 1.0),
+        ),
+        Triangle::new(
+            TPoint3::new(-0.371737, -0.371737, -0.128263),
+            TPoint3::new(0.628263, -0.371737, 0.871737),
+            TPoint3::new(-0.371737, 0.628263, 0.871737),
+        ),
+    ];
+
+    let bh = BH::build(&mut shapes);
+    let ray = TRay3::new(TPoint3::new(-1.0, -1.0, 1.0), TVector3::new(1.0, 1.0, -1.0));
+    f(&bh, &ray, &shapes);
 }
 
 /// A triangle struct. Instance of a more complex [`Bounded`] primitive.
@@ -537,6 +783,46 @@ impl UnorderedQuery<'_, f32, 3, Triangle> for TRay3 {
         } else {
             None
         }
+    }
+}
+
+impl OrderedQuery<'_, f32, 3, Triangle> for TRay3 {
+    type Byproduct = nalgebra::Point2<f32>;
+    type State = Coverage;
+
+    fn aabb_distance(
+        &self,
+        _state: Self::State,
+        aabb: &Aabb<f32, 3>,
+    ) -> (RangeInclusive<f32>, Self::State) {
+        match self.intersection_slice_for_aabb(aabb) {
+            Some((near, far)) => (near..=far, Coverage::Pending),
+            None => (0f32..=0f32, Coverage::Excluded),
+        }
+    }
+
+    fn shape_distance(
+        &self,
+        _state: Self::State,
+        shape: &'_ Triangle,
+    ) -> Option<(f32, Self::Byproduct)> {
+        let intersection = self.intersects_triangle(&shape.a, &shape.b, &shape.c);
+        if intersection.distance != f32::INFINITY {
+            Some((
+                intersection.distance,
+                nalgebra::Point2::new(intersection.u, intersection.v),
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn internal_distance(&self, external_distance: f32) -> f32 {
+        external_distance
+    }
+
+    fn external_distance(&self, internal_distance: f32) -> f32 {
+        internal_distance
     }
 }
 
@@ -812,7 +1098,7 @@ pub fn intersect_list(triangles: &[Triangle], bounds: &TAabb3, b: &mut ::test::B
 
         // Iterate over the list of triangles.
         for triangle in triangles {
-            std::hint::black_box(ray.intersects_triangle(&triangle.a, &triangle.b, &triangle.c));
+            black_box(ray.intersects_triangle(&triangle.a, &triangle.b, &triangle.c));
         }
     });
 }
@@ -846,11 +1132,7 @@ pub fn intersect_list_aabb(triangles: &[Triangle], bounds: &TAabb3, b: &mut ::te
         for triangle in triangles {
             // First test whether the ray intersects the `Aabb` of the triangle.
             if ray.intersects_aabb(&triangle.aabb()) {
-                std::hint::black_box(ray.intersects_triangle(
-                    &triangle.a,
-                    &triangle.b,
-                    &triangle.c,
-                ));
+                black_box(ray.intersects_triangle(&triangle.a, &triangle.b, &triangle.c));
             }
         }
     });
@@ -1064,13 +1346,13 @@ pub fn nearest_to_list(triangles: &[Triangle], bounds: &TAabb3, b: &mut ::test::
         let mut min_dist = f32::MAX;
         // Iterate over the list of triangles.
         for triangle in triangles {
-            let dist = std::hint::black_box(triangle.distance_squared(point));
+            let dist = black_box(triangle.distance_squared(point));
             if dist < min_dist {
                 min_dist = dist;
             }
         }
 
-        std::hint::black_box(min_dist)
+        black_box(min_dist)
     });
 }
 
@@ -1087,16 +1369,16 @@ pub fn nearest_to_list_aabb(triangles: &[Triangle], bounds: &TAabb3, b: &mut ::t
         // Iterate over the list of triangles.
         for triangle in triangles {
             // First test whether the point-aabb distance is within bounds.
-            let aabb_min_dist = std::hint::black_box(triangle.aabb().min_distance_squared(point));
+            let aabb_min_dist = black_box(triangle.aabb().min_distance_squared(point));
             if aabb_min_dist < min_dist {
-                let dist = std::hint::black_box(triangle.distance_squared(point));
+                let dist = black_box(triangle.distance_squared(point));
                 if dist < min_dist {
                     min_dist = dist;
                 }
             }
         }
 
-        std::hint::black_box(min_dist)
+        black_box(min_dist)
     });
 }
 
@@ -1146,9 +1428,7 @@ pub fn nearest_to_bh<T: BoundingHierarchy<f32, 3>>(
         let point = next_point3(&mut seed, bounds);
 
         // Traverse the [`BoundingHierarchy`] recursively.
-        let _best_result = std::hint::black_box(
-            bh.nearest_to(std::hint::black_box(point), std::hint::black_box(triangles)),
-        );
+        let _best_result = black_box(bh.nearest_to(black_box(point), black_box(triangles)));
     });
 }
 

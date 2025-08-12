@@ -1,8 +1,11 @@
 use std::ops::RangeInclusive;
 
+use nalgebra::Point;
+
 use crate::{
     aabb::Aabb,
     bounding_hierarchy::BHValue,
+    point_query::PointDistance,
     query::{Coverage, OrderedItem, UnorderedItem},
 };
 
@@ -90,24 +93,6 @@ pub trait OrderedQuery<'shape, T: BHValue, const D: usize, Shape> {
     fn external_distance(&self, internal_distance: T) -> T;
 }
 
-// FIXME: interferes with `impl UnorderedQuery<'_, f32, 3, UnitBox> for IntersectsAabb` in testbase
-// impl<'shape, Query, T: BHValue, const D: usize, Shape> UnorderedQuery<'shape, T, D, Shape> for Query
-// where
-//     Query: OrderedQuery<'shape, T, D, Shape>,
-// {
-//     type Byproduct = Query::Byproduct;
-
-//     type State = Query::State;
-
-//     fn aabb_match(&self, state: Self::State, aabb: &Aabb<T, D>) -> Self::State {
-//         self.aabb_distance(state, aabb).1
-//     }
-
-//     fn shape_match(&self, state: Self::State, shape: &'shape Shape) -> Option<Self::Byproduct> {
-//         self.shape_distance(state, shape).map(|(_, byproduct)| byproduct)
-//     }
-// }
-
 /// A trait that allows collections of matched shapes to be produced from an [`OrderedQuery`].
 pub trait OrderedCollect<T: BHValue, Shape, Byproduct> {
     /// Initializes an empty collection.
@@ -126,4 +111,50 @@ pub trait OrderedCollect<T: BHValue, Shape, Byproduct> {
     /// Called after traversal is finished and before the collection is returned.
     /// Modifies contained distances with [`OrderedQuery::external_distance`] and sorts if necessary.
     fn egress<'s, const D: usize, S>(&mut self, query: &impl OrderedQuery<'s, T, D, S>);
+}
+
+impl<T: BHValue, const D: usize, Shape> OrderedQuery<'_, T, D, Shape> for Point<T, D>
+where
+    Shape: PointDistance<T, D>,
+{
+    type Byproduct = ();
+    type State = Coverage;
+
+    fn aabb_distance(
+        &self,
+        _state: Self::State,
+        aabb: &Aabb<T, D>,
+    ) -> (RangeInclusive<T>, Self::State) {
+        let near = aabb.min_distance_squared(*self);
+
+        let center = aabb.center();
+        let mut far_arr = [T::zero(); D];
+        for i in 0..D {
+            far_arr[i] = if self[i] < center[i] {
+                aabb.max[i]
+            } else {
+                aabb.min[i]
+            }
+        }
+        let far_delta = Point::from_slice(&far_arr) - self;
+        let far = far_delta.dot(&far_delta);
+
+        (near..=far, Coverage::Included)
+    }
+
+    fn shape_distance(
+        &self,
+        _state: Self::State,
+        shape: &'_ Shape,
+    ) -> Option<(T, Self::Byproduct)> {
+        Some((shape.distance_squared(*self), ()))
+    }
+
+    fn internal_distance(&self, external_distance: T) -> T {
+        external_distance * external_distance
+    }
+
+    fn external_distance(&self, internal_distance: T) -> T {
+        internal_distance.sqrt()
+    }
 }

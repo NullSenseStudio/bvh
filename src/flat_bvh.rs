@@ -720,7 +720,9 @@ impl<T: BHValue + std::fmt::Display, const D: usize> BoundingHierarchy<T, D> for
 #[cfg(test)]
 mod tests {
     use crate::testbase::{
-        build_empty_bh, build_some_bh, nearest_to_some_bh, traverse_some_bh, TBvh3, TFlatBvh3,
+        build_empty_bh, build_some_bh, different_shape_aabb_order_bh, nearest_to_some_bh,
+        ray_triangle_intersection_bh, traverse_some_bh, verify_ordered_bh, verify_unordered_bh,
+        TBvh3, TFlatBvh3,
     };
 
     #[test]
@@ -746,6 +748,19 @@ mod tests {
         let (_, bvh) = build_empty_bh::<TBvh3>();
         let flat = bvh.flatten();
         assert!(flat.is_empty());
+    }
+
+    /// Verify that UnorderedQuery/OrderedQuery tests shape geometry.
+    #[test]
+    fn test_query_ray_triangle_intersection() {
+        ray_triangle_intersection_bh::<TFlatBvh3, _>(verify_unordered_bh);
+        ray_triangle_intersection_bh::<TFlatBvh3, _>(verify_ordered_bh);
+    }
+
+    #[test]
+    /// Verify results are correctly ordered by shape distances rather than AABB distances.
+    fn test_different_shape_aabb_order() {
+        different_shape_aabb_order_bh::<TFlatBvh3, _>(verify_ordered_bh);
     }
 }
 

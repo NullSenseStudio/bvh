@@ -483,30 +483,21 @@ impl<T: BHValue, const D: usize> BvhNode<T, D> {
                 ref child_r_aabb,
                 ..
             } => {
-                // Compute the distance and state of both children
-                let mut children = [
-                    (
-                        child_l_index,
-                        query.aabb_distance(state.clone(), child_l_aabb),
-                    ),
-                    (child_r_index, query.aabb_distance(state, child_r_aabb)),
-                ];
-
-                // Sort children to go to the best candidate first and have a better chance of pruning
-                if children[0].1 .0.start() > children[1].1 .0.start() {
-                    children.swap(0, 1);
-                }
+                let children = BvhNode::sort_children(
+                    query,
+                    state,
+                    child_l_index,
+                    child_l_aabb,
+                    child_r_index,
+                    child_r_aabb,
+                );
 
                 // Traverse children
-                for (index, (child_dist, state)) in children {
-                    if collection.is_distance_excluded(*child_dist.start()) {
+                for (index, child_dist, state) in children {
+                    if collection.is_distance_excluded(child_dist) {
                         return;
                     }
-                    if state.coverage() != Coverage::Excluded {
-                        Self::ordered_collect_recursive(
-                            nodes, query, shapes, collection, index, state,
-                        );
-                    }
+                    Self::ordered_collect_recursive(nodes, query, shapes, collection, index, state);
                 }
             }
             BvhNode::Leaf { shape_index, .. } => {
@@ -522,6 +513,39 @@ impl<T: BHValue, const D: usize> BvhNode<T, D> {
                 }
             }
         }
+    }
+
+    /// Calculates the distance to both children and sorts them in ascending order.
+    /// Either which have an excluded state will not be in the returned [`heapless::Vec`].
+    #[inline(always)]
+    pub(crate) fn sort_children<'shape, Query, Shape>(
+        query: &Query,
+        state: Query::State,
+        child_l_index: usize,
+        child_l_aabb: &Aabb<T, D>,
+        child_r_index: usize,
+        child_r_aabb: &Aabb<T, D>,
+    ) -> heapless::Vec<(usize, T, Query::State), 2>
+    where
+        T: BHValue,
+        Query: OrderedQuery<'shape, T, D, Shape>,
+        Shape: Bounded<T, D>,
+    {
+        let (child_l_dist, child_l_state) = query.aabb_distance(state.clone(), child_l_aabb);
+        let (child_r_dist, child_r_state) = query.aabb_distance(state, child_r_aabb);
+        let mut children = heapless::Vec::<_, 2>::new();
+        if child_l_state.coverage() != Coverage::Excluded {
+            let _ = children.push((child_l_index, *child_l_dist.start(), child_l_state));
+        }
+        if child_r_state.coverage() != Coverage::Excluded {
+            let _ = children.push((child_r_index, *child_r_dist.start(), child_r_state));
+        }
+
+        // Sort children to go to the best candidate first and have a better chance of pruning
+        if children.len() == 2 && children[0].1 > children[1].1 {
+            children.swap(0, 1);
+        }
+        children
     }
 }
 

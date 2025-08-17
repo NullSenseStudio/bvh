@@ -431,10 +431,7 @@ pub fn verify_unordered<'shape, Shape, Byproduct, Query>(
             expected_shapes.contains(&(item.shape as *const Shape)),
             "not an expected shape"
         );
-        assert!(
-            result_shapes.insert(item.shape),
-            "duplicate shape"
-        );
+        assert!(result_shapes.insert(item.shape), "duplicate shape");
     }
     let expected_len = expected_shapes.len().min(max_result_len);
     assert_eq!(result_shapes.len(), expected_len, "incorrect result length");
@@ -479,10 +476,7 @@ pub fn verify_ordered<'shape, T: BHValue, const D: usize, Shape: 'shape, Query>(
             &item.distance, &ordered_distance,
             "incorrect ordered distance"
         );
-        assert!(
-            result_shapes.insert(item.shape),
-            "duplicate shape"
-        );
+        assert!(result_shapes.insert(item.shape), "duplicate shape");
     }
     let expected_len = expected_shape_distances.len().min(max_result_len);
     assert_eq!(result_shapes.len(), expected_len, "incorrect result length");
@@ -1187,8 +1181,29 @@ pub fn traverse_iterator_intersect(
     b.iter(|| {
         let ray = create_ray(&mut seed, bounds);
 
-        // Traverse the [`BoundingHierarchy`] recursively.
+        // Traverse the [`BoundingHierarchy`] iteratively.
         let hits = bh.traverse_iterator(&ray, triangles);
+
+        // Traverse the resulting list of positive `Aabb` tests
+        for triangle in hits {
+            black_box(ray.intersects_triangle(&triangle.a, &triangle.b, &triangle.c));
+        }
+    });
+}
+
+#[cfg(feature = "bench")]
+pub fn nearest_traverse_iterator_intersect(
+    bh: &TBvh3,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] iteratively.
+        let hits = bh.nearest_traverse_iterator(&ray, triangles);
 
         // Traverse the resulting list of positive `Aabb` tests
         for triangle in hits {
@@ -1265,11 +1280,157 @@ pub fn unordered_iter_intersect(
     b.iter(|| {
         let ray = create_ray(&mut seed, bounds);
 
-        // Traverse the [`BoundingHierarchy`] recursively.
+        // Traverse the [`BoundingHierarchy`] iteratively.
         let hits = bh.unordered_iter(&ray, triangles);
 
         // Traverse the resulting list of positive `Shape` tests
         black_box(for _triangle in hits {});
+    });
+}
+
+#[cfg(feature = "bench")]
+pub fn ordered_vec_intersect_bh<T: BoundingHierarchy<f32, 3>>(
+    bh: &T,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let hits = bh.ordered_vec(&ray, triangles);
+
+        // Traverse the resulting list of positive `Shape` tests
+        black_box(for _triangle in hits {});
+    })
+}
+
+#[cfg(feature = "bench")]
+pub fn ordered_first_intersect_bh<T: BoundingHierarchy<f32, 3>>(
+    bh: &T,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let hit = bh.ordered_first(&ray, triangles);
+
+        // Determine if anything had a positive `Shape` test
+        black_box(if let Some(_triangle) = hit {});
+    })
+}
+
+#[cfg(feature = "bench")]
+pub fn ordered_inline_intersect_bh<T: BoundingHierarchy<f32, 3>, const N: usize>(
+    bh: &T,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let hits = bh.ordered_inline::<_, _, N>(&ray, triangles);
+
+        // Traverse the resulting list of positive `Shape` tests
+        black_box(for _triangle in hits {});
+    })
+}
+
+#[cfg(feature = "bench")]
+pub fn ordered_iter_intersect(
+    bh: &TBvh3,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] iteratively.
+        let hits = bh.ordered_iter(&ray, triangles);
+
+        // Traverse the resulting list of positive `Shape` tests
+        black_box(for _triangle in hits {});
+    });
+}
+
+#[cfg(feature = "bench")]
+pub fn ordered_iter_take_intersect<const N: usize>(
+    bh: &TBvh3,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let ray = create_ray(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] iteratively.
+        let hits = bh.ordered_iter(&ray, triangles);
+
+        // Traverse the resulting list of positive `Shape` tests
+        black_box(for _triangle in hits.take(N) {});
+    });
+}
+
+#[cfg(feature = "bench")]
+pub fn ordered_first_nearest_bh<T: BoundingHierarchy<f32, 3>>(
+    bh: &T,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let point = next_point3(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let _nearest = black_box(bh.ordered_first(&point, &triangles));
+    });
+}
+
+#[cfg(feature = "bench")]
+pub fn ordered_inline_nearest_bh<T: BoundingHierarchy<f32, 3>, const N: usize>(
+    bh: &T,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let point = next_point3(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] recursively.
+        let _nearest = black_box(bh.ordered_inline::<_, _, N>(&point, &triangles));
+    });
+}
+
+#[cfg(feature = "bench")]
+pub fn ordered_iter_take_nearest<const N: usize>(
+    bh: &TBvh3,
+    triangles: &[Triangle],
+    bounds: &TAabb3,
+    b: &mut ::test::Bencher,
+) {
+    let mut seed = 0;
+    b.iter(|| {
+        let point = next_point3(&mut seed, bounds);
+
+        // Traverse the [`BoundingHierarchy`] iteratively.
+        let nearest = bh.ordered_iter(&point, &triangles);
+
+        // Traverse the resulting list of positive `Shape` tests
+        black_box(for _triangle in nearest.take(N) {});
     });
 }
 
@@ -1430,31 +1591,4 @@ pub fn nearest_to_bh<T: BoundingHierarchy<f32, 3>>(
         // Traverse the [`BoundingHierarchy`] recursively.
         let _best_result = black_box(bh.nearest_to(black_box(point), black_box(triangles)));
     });
-}
-
-/// Benchmark the nearest_to traversal of a [`BoundingHierarchy`] with `n` triangles.
-#[cfg(feature = "bench")]
-pub fn nearest_to_n_triangles<T: BoundingHierarchy<f32, 3>>(n: usize, b: &mut ::test::Bencher) {
-    let bounds = default_bounds();
-    let mut triangles = create_n_cubes(n, &bounds);
-    let bh = T::build(&mut triangles);
-    nearest_to_bh(&bh, &triangles, &bounds, b)
-}
-
-/// Benchmark the nearest_to traversal of a [`BoundingHierarchy`] with 1,200 triangles.
-#[cfg(feature = "bench")]
-pub fn nearest_to_1200_triangles_bh<T: BoundingHierarchy<f32, 3>>(b: &mut ::test::Bencher) {
-    nearest_to_n_triangles::<T>(100, b);
-}
-
-/// Benchmark the nearest_to traversal of a [`BoundingHierarchy`] with 12,000 triangles.
-#[cfg(feature = "bench")]
-pub fn nearest_to_12k_triangles_bh<T: BoundingHierarchy<f32, 3>>(b: &mut ::test::Bencher) {
-    nearest_to_n_triangles::<T>(1_000, b);
-}
-
-/// Benchmark the nearest_to traversal of a [`BoundingHierarchy`] with 120,000 triangles.
-#[cfg(feature = "bench")]
-pub fn nearest_to_120k_triangles_bh<T: BoundingHierarchy<f32, 3>>(b: &mut ::test::Bencher) {
-    nearest_to_n_triangles::<T>(10_000, b);
 }

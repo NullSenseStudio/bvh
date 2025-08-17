@@ -5,6 +5,7 @@ use crate::{
     bounding_hierarchy::BHValue,
     bvh::{Bvh, BvhNode},
     query::{Coverage, NodeState, OrderedItem, OrderedQuery, UnorderedItem, UnorderedQuery},
+    utils::fast_min,
 };
 
 /// Iterator to traverse a [`Bvh`] without memory allocations.
@@ -77,6 +78,7 @@ where
 {
     type Item = UnorderedItem<&'shape Shape, Query::Byproduct>;
 
+    #[cfg_attr(all(test, feature = "bench"), inline(always))]
     fn next(&mut self) -> Option<Self::Item> {
         let (mut node_index, mut state) = self.stack.pop()?;
         loop {
@@ -206,6 +208,80 @@ where
             heap,
         }
     }
+
+    #[inline(always)]
+    fn unpack_node(
+        &mut self,
+        mut node_index: usize,
+        mut state: Query::State,
+    ) -> Option<OrderedItem<T, &'shape Shape, Query::Byproduct>> {
+        let mut heap_min_dist = self.heap.peek().map_or(T::infinity(), |item| item.distance);
+        loop {
+            debug_assert_ne!(state.coverage(), Coverage::Excluded);
+            match self.bvh.nodes[node_index] {
+                BvhNode::Node {
+                    child_l_index,
+                    ref child_l_aabb,
+                    child_r_index,
+                    ref child_r_aabb,
+                    ..
+                } => {
+                    let mut children = BvhNode::sort_children(
+                        self.query,
+                        state,
+                        child_l_index,
+                        child_l_aabb,
+                        child_r_index,
+                        child_r_aabb,
+                    );
+
+                    if children.len() == 2 {
+                        // Push second child to heap since it's further away
+                        let child = children.pop().unwrap();
+                        heap_min_dist = fast_min(heap_min_dist, child.1);
+                        self.heap.push(DistNodePair {
+                            distance: child.1,
+                            node: IterNode::BvhNode(child.0, child.2),
+                        });
+                    }
+
+                    if let Some(child) = children.pop() {
+                        if child.1 <= heap_min_dist {
+                            // Keep unpacking in loop when possible to avoid slower push & pop
+                            node_index = child.0;
+                            state = child.2;
+                            continue;
+                        } else {
+                            self.heap.push(DistNodePair {
+                                distance: child.1,
+                                node: IterNode::BvhNode(child.0, child.2),
+                            });
+                        }
+                    }
+                    // No children with distance <= heap_min_dist
+                    return None;
+                }
+                BvhNode::Leaf { shape_index, .. } => {
+                    let shape = &self.shapes[shape_index];
+                    if let Some((distance, byproduct)) = self.query.shape_distance(state, shape) {
+                        if distance <= heap_min_dist {
+                            return Some(OrderedItem {
+                                distance: self.query.external_distance(distance),
+                                shape,
+                                byproduct,
+                            });
+                        } else {
+                            self.heap.push(DistNodePair {
+                                distance,
+                                node: IterNode::Shape(shape, byproduct),
+                            });
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+    }
 }
 
 impl<'shape, T, const D: usize, Query, Shape> Iterator
@@ -217,6 +293,7 @@ where
 {
     type Item = OrderedItem<T, &'shape Shape, Query::Byproduct>;
 
+    #[cfg_attr(all(test, feature = "bench"), inline(always))]
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(DistNodePair { distance, node }) = self.heap.pop() {
             match node {
@@ -228,43 +305,9 @@ where
                     });
                 }
                 IterNode::BvhNode(node_index, state) => {
-                    debug_assert_ne!(state.coverage(), Coverage::Excluded);
-                    match self.bvh.nodes[node_index] {
-                        BvhNode::Node {
-                            child_l_index,
-                            ref child_l_aabb,
-                            child_r_index,
-                            ref child_r_aabb,
-                            ..
-                        } => {
-                            let (child_l_dist, child_l_state) =
-                                self.query.aabb_distance(state.clone(), child_l_aabb);
-                            if child_l_state.coverage() != Coverage::Excluded {
-                                self.heap.push(DistNodePair {
-                                    distance: *child_l_dist.start(),
-                                    node: IterNode::BvhNode(child_l_index, child_l_state),
-                                });
-                            }
-                            let (child_r_dist, child_r_state) =
-                                self.query.aabb_distance(state, child_r_aabb);
-                            if child_r_state.coverage() != Coverage::Excluded {
-                                self.heap.push(DistNodePair {
-                                    distance: *child_r_dist.start(),
-                                    node: IterNode::BvhNode(child_r_index, child_r_state),
-                                });
-                            }
-                        }
-                        BvhNode::Leaf { shape_index, .. } => {
-                            let shape = &self.shapes[shape_index];
-                            if let Some((distance, byproduct)) =
-                                self.query.shape_distance(state, shape)
-                            {
-                                self.heap.push(DistNodePair {
-                                    distance,
-                                    node: IterNode::Shape(shape, byproduct),
-                                });
-                            }
-                        }
+                    let item = self.unpack_node(node_index, state);
+                    if item.is_some() {
+                        return item;
                     }
                 }
             }
@@ -277,12 +320,16 @@ where
 mod bench {
     use crate::{
         bench_triangle_bh_suite,
-        testbase::{unordered_iter_intersect, TBvh3},
+        testbase::{
+            ordered_iter_intersect, ordered_iter_take_intersect, ordered_iter_take_nearest,
+            unordered_iter_intersect, TBvh3,
+        },
     };
 
-    bench_triangle_bh_suite!(
-        fn unordered_iter_intersect..bvh,
-        TBvh3,
-        unordered_iter_intersect
-    );
+    bench_triangle_bh_suite!(fn unordered_iter_intersect..bvh, TBvh3, unordered_iter_intersect);
+    bench_triangle_bh_suite!(fn ordered_iter_intersect..bvh, TBvh3, ordered_iter_intersect);
+    bench_triangle_bh_suite!(fn ordered_iter_1_intersect..bvh, TBvh3, ordered_iter_take_intersect::<1>);
+
+    bench_triangle_bh_suite!(fn ordered_iter_1_nearest..bvh, TBvh3, ordered_iter_take_nearest::<1>);
+    bench_triangle_bh_suite!(fn ordered_iter_10_nearest..bvh, TBvh3, ordered_iter_take_nearest::<10>);
 }

@@ -953,12 +953,15 @@ mod bench {
     use crate::testbase::{
         build_1200_triangles_bh_rayon, build_120k_triangles_bh_rayon, build_12k_triangles_bh_rayon,
     };
+    use crate::testbase::{
+        ordered_first_intersect_bh, ordered_first_nearest_bh, ordered_inline_intersect_bh,
+        ordered_inline_nearest_bh, ordered_vec_intersect_bh,
+    };
     use crate::{
         bench_triangle_bh_suite,
         testbase::{
             build_1200_triangles_bh, build_120k_triangles_bh, build_12k_triangles_bh, intersect_bh,
-            load_sponza_scene, nearest_to_1200_triangles_bh, nearest_to_120k_triangles_bh,
-            nearest_to_12k_triangles_bh, nearest_to_bh, unordered_first_intersect_bh,
+            load_sponza_scene, nearest_to_bh, unordered_first_intersect_bh,
             unordered_inline_intersect_bh, unordered_vec_intersect_bh, TBvh3,
         },
     };
@@ -1021,53 +1024,17 @@ mod bench {
         });
     }
 
-    bench_triangle_bh_suite!(
-        fn intersect..bvh,
-        TBvh3,
-        intersect_bh
-    );
+    bench_triangle_bh_suite!(fn intersect..bvh, TBvh3, intersect_bh);
 
-    bench_triangle_bh_suite!(
-        fn unordered_vec_intersect..bvh,
-        TBvh3,
-        unordered_vec_intersect_bh
-    );
+    bench_triangle_bh_suite!(fn unordered_vec_intersect..bvh, TBvh3, unordered_vec_intersect_bh);
+    bench_triangle_bh_suite!(fn unordered_first_intersect..bvh, TBvh3, unordered_first_intersect_bh);
+    bench_triangle_bh_suite!(fn unordered_inline_2_intersect..bvh, TBvh3, unordered_inline_intersect_bh::<_, 2>);
+    bench_triangle_bh_suite!(fn ordered_vec_intersect..bvh, TBvh3, ordered_vec_intersect_bh);
+    bench_triangle_bh_suite!(fn ordered_first_intersect..bvh, TBvh3, ordered_first_intersect_bh);
+    bench_triangle_bh_suite!(fn ordered_inline_2_intersect..bvh, TBvh3, ordered_inline_intersect_bh::<_, 2>);
 
-    bench_triangle_bh_suite!(
-        fn unordered_first_intersect..bvh,
-        TBvh3,
-        unordered_first_intersect_bh
-    );
+    bench_triangle_bh_suite!(fn nearest_to..bvh, TBvh3, nearest_to_bh);
 
-    bench_triangle_bh_suite!(
-        fn unordered_inline_2_intersect..bvh,
-        TBvh3,
-        unordered_inline_intersect_bh::<_, 2>
-    );
-
-    #[bench]
-    /// Benchmark nearest_to on 1,200 triangles using the recursive [`Bvh`].
-    fn bench_nearest_to_1200_triangles_bvh(b: &mut ::test::Bencher) {
-        nearest_to_1200_triangles_bh::<TBvh3>(b);
-    }
-
-    #[bench]
-    /// Benchmark nearest_to on 12,000 triangles using the recursive [`Bvh`].
-    fn bench_nearest_to_12k_triangles_bvh(b: &mut ::test::Bencher) {
-        nearest_to_12k_triangles_bh::<TBvh3>(b);
-    }
-
-    #[bench]
-    /// Benchmark nearest_to on 120,000 triangles using the recursive [`Bvh`].
-    fn bench_nearest_to_120k_triangles_bvh(b: &mut ::test::Bencher) {
-        nearest_to_120k_triangles_bh::<TBvh3>(b);
-    }
-
-    #[bench]
-    /// Benchmark nearest_to on a [`Bvh`] with the Sponza scene.
-    fn bench_nearest_to_sponza_bvh(b: &mut ::test::Bencher) {
-        let (mut triangles, bounds) = load_sponza_scene();
-        let bvh = TBvh3::build(&mut triangles);
-        nearest_to_bh(&bvh, &triangles, &bounds, b)
-    }
+    bench_triangle_bh_suite!(fn ordered_first_nearest..bvh, TBvh3, ordered_first_nearest_bh);
+    bench_triangle_bh_suite!(fn ordered_inline_10_nearest..bvh, TBvh3, ordered_inline_nearest_bh::<_, 10>);
 }

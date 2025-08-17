@@ -140,6 +140,7 @@ where
 {
     type Item = &'shape Shape;
 
+    #[cfg_attr(all(test, feature = "bench"), inline(always))]
     fn next(&mut self) -> Option<&'shape Shape> {
         while let Some(heap_leader) = self.heap.pop() {
             // Get favorite (nearest/farthest) node and unpack
@@ -319,4 +320,14 @@ mod tests {
                 a <= b
             }));
     }
+}
+
+#[cfg(all(feature = "bench", test))]
+mod bench {
+    use crate::{
+        bench_triangle_bh_suite,
+        testbase::{nearest_traverse_iterator_intersect, TBvh3},
+    };
+
+    bench_triangle_bh_suite!(fn nearest_traverse_iterator_intersect..bvh, TBvh3, nearest_traverse_iterator_intersect);
 }

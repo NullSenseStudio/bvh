@@ -183,6 +183,7 @@ where
 {
     type Item = &'shape Shape;
 
+    #[cfg_attr(all(test, feature = "bench"), inline(always))]
     fn next(&mut self) -> Option<&'shape Shape> {
         loop {
             if self.is_stack_empty() && !self.has_node {
